@@ -53,12 +53,12 @@ describe('BitArray class', () => {
     arr.setBit(0, 0);
     expect(arr.getBit(0)).to.eql(0);
   });
-  it('should return false if trying to set value at non-integer index', () => {
+  it('should set ordinary properties at non-index keys', () => {
     const buf = new Uint8Array([255, 255]);
     const arr = new BitArray(buf.buffer);
-    expect(() => {
-      arr['d'] = 0;
-    }).to.throw(TypeError);
+    arr['d'] = 0;
+    expect(arr['d']).to.eql(0);
+    expect(arr.getBit(0)).to.eql(1);
   });
   it('should set a bit value to 0 at a specific bit index using []', () => {
     const buf = new Uint8Array([255, 255]);
@@ -134,5 +134,27 @@ describe('BitArray class', () => {
     const arr = new BitArray(buf.buffer);
     const newArr = arr.subarray();
     expect(newArr.length).to.eql(arr.length);
+  });
+  it('should not expose padding bits of non-byte-aligned arrays', () => {
+    const arr = new BitArray(9);
+    expect(arr.length).to.eql(9);
+    expect(arr.u8.byteLength).to.eql(2);
+    arr[8] = 1;
+    expect(arr[8]).to.eql(1);
+    expect(arr[9]).to.be.undefined;
+    arr[9] = 1;
+    expect(arr.u8[1]).to.eql(0x80);
+    expect(arr.subarray()).to.have.length(9);
+  });
+  it('should return an empty subarray for an empty range', () => {
+    const arr = new BitArray(new Uint8Array([255]).buffer);
+    expect(arr.subarray(0, 0)).to.eql([]);
+  });
+  it('should not treat symbols or falsy properties as indices', () => {
+    const arr = new BitArray(8);
+    expect(Object.prototype.toString.call(arr)).to.eql('[object Object]');
+    expect(arr.length).to.eql(8);
+    const empty = new BitArray(0);
+    expect(empty.length).to.eql(0);
   });
 });

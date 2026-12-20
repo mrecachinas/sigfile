@@ -65,7 +65,10 @@ const xhr = reader.read_http('https://example.com/data.tmp', (header, err) => {
 
 `read(file, onload)` and `readheader(file, onload)` work the same way for
 local `File` or `Blob` objects. `readheader` loads only the first 512 bytes,
-so `header.size` is set but `header.dview` is undefined.
+so `header.size` is set but `header.dview` is undefined. If a Bluefile's
+extended header is stored after the data, `readheader` also reads just those
+bytes, so `header.ext_header` is still set. A full read of a truncated file
+calls `onload(null, err)` instead of returning a header without data.
 
 The readers use `XMLHttpRequest` and `FileReader`, so they work in browsers,
 Electron, and jsdom. `read_http` also loads `file://` URLs where the
@@ -85,7 +88,9 @@ viewed in place; data in the other order is copied and byte-swapped.
 be a numeric, logical, char, or sparse array of any dimension, in either byte
 order. `header.dview` holds the real values in MATLAB's column-major order,
 with the shape in `header.dims`; complex arrays add `header.dviewImag`, and
-sparse arrays are expanded to dense. Compressed (`-v7`, MATLAB's default) and
+sparse arrays are expanded to dense (up to `MatHeader.MAX_DENSE_ELEMENTS`
+values). UTF-8 char arrays hold UTF-16 code units. Truncated files, and
+values that don't match the dimensions, throw an error. Compressed (`-v7`, MATLAB's default) and
 HDF5 (`-v7.3`) MAT-files, and cell, struct, and object arrays, throw an error;
 save with `-v6` instead.
 

@@ -212,17 +212,67 @@ class BlueHeader {
     if (options === undefined) {
       options = {};
     }
-    this.options = Object.assign({ ext_header_type: 'dict' }, options);
+    const { header_only: headerOnly, ...headerOptions } = options;
+    this.options = Object.assign({ ext_header_type: 'dict' }, headerOptions);
     this.buf = buf;
     if (this.buf != null) {
       // Parse the header and keywords
-      this.setHeader();
+      this.setHeader(headerOnly);
       const ds = this.data_start;
       const de = this.data_start + this.data_size;
 
-      // Parse the data
-      this.setData(this.buf, ds, de, this.littleEndianData);
+      if (headerOnly) {
+        // The data isn't in buf, so derive size from the header
+        this._setGeometry();
+        this.size = this.data_size / this.bpe;
+      } else {
+        if (de > this.buf.byteLength) {
+          throw new Error(
+            `Truncated Bluefile: data ends at byte ${de} but the file has ${this.buf.byteLength} bytes`,
+          );
+        }
+        // Parse the data
+        this.setData(this.buf, ds, de, this.littleEndianData);
+      }
     }
+  }
+
+  /**
+   * Byte range of the extended header that still needs to be read, or null
+   * if it was already parsed or the file has none. Only set after a
+   * header-only parse whose buffer ends before the extended header.
+   *
+   * @memberOf BlueHeader
+   * @returns {?Array<number>} [start, end) byte offsets in the file
+   */
+  pendingExtHeaderRange() {
+    if (!this._extHeaderPending) {
+      return null;
+    }
+    const start = this.ext_start * 512;
+    return [start, start + this.ext_size];
+  }
+
+  /**
+   * Unpack extended header keywords read separately from the file, as
+   * returned by pendingExtHeaderRange().
+   *
+   * @memberOf BlueHeader
+   * @param {ArrayBuffer} extBuf - the bytes of the extended header
+   */
+  setExtHeader(extBuf) {
+    if (extBuf.byteLength < this.ext_size) {
+      throw new Error(
+        `Truncated Bluefile: extended header needs ${this.ext_size} bytes but only ${extBuf.byteLength} were read`,
+      );
+    }
+    this.ext_header = this.unpack_keywords(
+      extBuf,
+      this.ext_size,
+      0,
+      this.headrep === 'EEEI',
+    );
+    this._extHeaderPending = false;
   }
 
   /**
@@ -231,8 +281,10 @@ class BlueHeader {
    *
    * @memberOf BlueHeader
    * @private
+   * @param {boolean} [headerOnly=false] - Whether buf holds only the header;
+   *       if so, an extended header outside buf is left for the reader to fetch
    */
-  setHeader() {
+  setHeader(headerOnly) {
     const dvhdr = new DataView(this.buf);
     this.version = ab2str(this.buf.slice(0, 4));
     this.headrep = ab2str(this.buf.slice(4, 8));
@@ -263,14 +315,47 @@ class BlueHeader {
     }
     this.data_start = dvhdr.getFloat64(32, littleEndianHdr);
     this.data_size = dvhdr.getFloat64(40, littleEndianHdr);
+    this._extHeaderPending = false;
     if (this.ext_size) {
-      this.ext_header = this.unpack_keywords(
-        this.buf,
-        this.ext_size,
-        this.ext_start * 512,
-        littleEndianHdr,
-      );
+      const extEnd = this.ext_start * 512 + this.ext_size;
+      if (extEnd <= this.buf.byteLength) {
+        this.ext_header = this.unpack_keywords(
+          this.buf,
+          this.ext_size,
+          this.ext_start * 512,
+          littleEndianHdr,
+        );
+      } else if (headerOnly) {
+        this._extHeaderPending = true;
+      } else {
+        throw new Error(
+          `Truncated Bluefile: extended header ends at byte ${extEnd} but the file has ${this.buf.byteLength} bytes`,
+        );
+      }
     }
+  }
+
+  /**
+   * Internal method that derives the per-scalar, per-atom and per-element
+   * sizes from the format and class.
+   *
+   * @private
+   * @memberOf BlueHeader
+   */
+  _setGeometry() {
+    this.spa = BlueHeader._SPA[this.format[0]];
+    this.bps = BlueHeader._BPS[this.format[1]];
+    this.bpa = this.spa * this.bps;
+
+    // atoms per element (ape) differs between
+    // type 1000 and type 2000
+    if (this['class'] === 1) {
+      this.ape = 1;
+    } else if (this['class'] === 2) {
+      this.ape = this.subsize;
+    }
+
+    this.bpe = this.ape * this.bpa;
   }
 
   /**
@@ -289,42 +374,31 @@ class BlueHeader {
       littleEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
     }
 
-    this.spa = BlueHeader._SPA[this.format[0]];
-    this.bps = BlueHeader._BPS[this.format[1]];
-    this.bpa = this.spa * this.bps;
-
-    // atoms per element (ape) differs between
-    // type 1000 and type 2000
-    if (this['class'] === 1) {
-      this.ape = 1;
-    } else if (this['class'] === 2) {
-      this.ape = this.subsize;
-    }
-
-    this.bpe = this.ape * this.bpa;
+    this._setGeometry();
 
     // Data written in the other byte order is copied and byte-swapped;
     // host-order data is viewed in place without copying.
     const hostLittleEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
     const swap = littleEndian !== hostLittleEndian && this.bps > 1;
     if (buf) {
-      if (offset && data_end && offset < buf.byteLength) {
-        const length = (data_end - offset) / this.bps;
+      // Not instanceof: buffers from another realm (iframes, jsdom) fail it
+      if (Object.prototype.toString.call(buf) === '[object ArrayBuffer]') {
+        // offset 0 is a real range start, so test for null, not falsiness
+        const start = offset == null ? 0 : offset;
+        if (start > 0 && start >= buf.byteLength) {
+          // The data isn't in buf, so derive size from the header
+          this.size = this.data_size / this.bpe;
+          return;
+        }
+        const end = data_end == null ? buf.byteLength : data_end;
+        const length = (end - start) / this.bps;
         this.dview = swap
-          ? this.createArray(
-              swapBytes(buf, offset, length, this.bps),
-              0,
-              length,
-            )
-          : this.createArray(buf, offset, length);
-        this.size = this.dview.length / (this.spa * this.ape);
-      } else if (!offset) {
-        this.dview = this.createArray(buf);
-        this.size = this.dview.length / (this.spa * this.ape);
+          ? this.createArray(swapBytes(buf, start, length, this.bps), 0, length)
+          : this.createArray(buf, start, length);
       } else {
-        // Header-only read: the data isn't in buf, so derive size from the header
-        this.size = this.data_size / this.bpe;
+        this.dview = this.createArray(buf);
       }
+      this.size = this.dview.length / (this.spa * this.ape);
     } else {
       this.dview = this.createArray(null, null, this.size);
     }
@@ -350,6 +424,7 @@ class BlueHeader {
     const dic_index = {};
     const dict_keywords = {};
     let ii = 0;
+    let unsafeInt64Count = 0;
     let temp_buf = buf.slice(offset, offset + lbuf);
     const dvhdr = new DataView(temp_buf);
     while (ii < lbuf) {
@@ -369,6 +444,9 @@ class BlueHeader {
           data = dvhdr[parseFunc](idata, littleEndian);
         } else {
           data = parseFunc(dvhdr, idata, littleEndian);
+          if (!isFinite(data)) {
+            unsafeInt64Count++;
+          }
         }
       } else {
         // Should never get here.
@@ -389,6 +467,11 @@ class BlueHeader {
         value: data,
       });
       ii += lkey;
+    }
+    if (unsafeInt64Count) {
+      console.warn(
+        `${unsafeInt64Count} 64-bit integer keywords are too large for a JS number and were read as +/-Infinity.`,
+      );
     }
     const dictTypes = ['dict', 'json', {}, 'XMTable', 'JSON', 'DICT'];
     const ext_header_type = this.options.ext_header_type;

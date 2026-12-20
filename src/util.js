@@ -94,7 +94,8 @@ function update(dst, src) {
 
 /**
  * Clamp a 64-bit integer value to what a JS number can represent exactly,
- * returning +/-Infinity (with a warning) when it doesn't fit.
+ * returning +/-Infinity when it doesn't fit. Callers that read many values
+ * count the infinite results and warn once, rather than once per value.
  *
  * @private
  * @param {number} value
@@ -103,7 +104,6 @@ function update(dst, src) {
 function toSafeNumber(value) {
   const MAX_INT = Math.pow(2, 53);
   if (value >= MAX_INT || value <= -MAX_INT) {
-    console.warn('Int is bigger than JS can represent.');
     return value > 0 ? Infinity : -Infinity;
   }
   return value;

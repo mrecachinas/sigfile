@@ -125,7 +125,10 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
   copy-free: SigPlot's streaming mode depends on it, and
   `tests/blueheader.nodetest.js` checks both paths.
 - Packed-bit (`SP`) data is a `BitArray` covering only the data section:
-  `new BitArray(buf, byteOffset, length)`, with `length` in bits.
+  `new BitArray(buf, byteOffset, length)`, with `length` in bits. `length`
+  is the logical bit count, so padding in the last byte isn't data.
+- `setData(buf, 0, end)` is an explicit range: test `offset` and `data_end`
+  against `null`, never for falsiness.
 
 ### MAT-files
 
@@ -135,6 +138,16 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
   `_readSparse` expands sparse arrays to dense. `_readValues` converts stored
   values to the array's MATLAB class, since MATLAB may store them in a
   smaller type.
+- Treat every length in the file as untrusted. `_readTag` bounds each tag by
+  its enclosing element, and the value count must match the product of
+  `dims` (imaginary too). `_readSparse` validates `ir`/`jc` and refuses to
+  expand past `MatHeader.MAX_DENSE_ELEMENTS`, since a small sparse file can
+  describe a huge dense array.
+- `miUTF8` char data is decoded to UTF-16 code units by `_decodeUtf8`, like
+  MATLAB's `char`. Don't use `TextDecoder`, which isn't in older targets and
+  replaces invalid bytes silently.
+- `{ header_only: true }` (used by `readheader`) parses flags, `dims`, and
+  name and sets `size`, without reading values.
 - `dview` must stay a flat typed array of real values in column-major order,
   because SigPlot plots it directly. Put new information in separate
   properties, as `dims`, `dviewImag`, and the flags are.
@@ -144,7 +157,9 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
   and `new MatHeader(buf)` is not; we decided against adding that dependency.
 - 64-bit integers are read by `getInt64` and `getUint64` in `util.js` as two
   32-bit halves, without `BigInt`. Values beyond 2^53 become `Infinity` or
-  `-Infinity`, with a console warning.
+  `-Infinity`. `toSafeNumber` doesn't warn; callers count the infinite
+  values and warn once per array or extended header, since warning per value
+  stalls large reads.
 
 ## Testing
 

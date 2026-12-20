@@ -1,4 +1,4 @@
-import { BaseFileReader } from './basefilereader';
+import { BaseFileReader } from "./basefilereader";
 
 type TypedArray =
   | Int8Array
@@ -10,7 +10,14 @@ type TypedArray =
   | Float32Array
   | Float64Array;
 
+export interface MatHeaderOptions {
+  /** Parse only the header; size is set but dview isn't. Used by readheader(). */
+  header_only?: boolean;
+}
+
 export declare class MatHeader {
+  /** Most values (real plus imaginary) a sparse array may expand to. */
+  static MAX_DENSE_ELEMENTS: number;
   buf: ArrayBuffer;
   file: File | Blob | null;
   file_name: string | null;
@@ -35,19 +42,23 @@ export declare class MatHeader {
   complex: boolean;
   global: boolean;
   logical: boolean;
+  /** Number of values: the product of dims. Also set by readheader(). */
+  size: number;
   /**
    * Real values in MATLAB's column-major order. Sparse arrays are expanded
-   * to dense; char arrays hold character codes.
+   * to dense; char arrays hold UTF-16 character codes. Undefined after
+   * readheader(), which doesn't load the data.
    */
-  dview: TypedArray;
+  dview?: TypedArray;
   /** Imaginary values, for complex arrays. */
   dviewImag?: TypedArray;
 
   /**
    * @throws Error for compressed (-v7) or HDF5 (-v7.3) MAT-files, and for
-   *   cell, struct, and object arrays.
+   *   cell, struct, and object arrays, and for truncated or inconsistent
+   *   data elements.
    */
-  constructor(buf: ArrayBuffer | null);
+  constructor(buf: ArrayBuffer | null, options?: MatHeaderOptions);
 
   createArray(
     buf: ArrayBuffer | null,

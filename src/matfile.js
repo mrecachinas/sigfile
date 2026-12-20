@@ -106,6 +106,13 @@ class MatHeader {
    * @memberOf matfile
    * @private
    */
+  /**
+   * Largest number of values (real plus imaginary) that a sparse array may
+   * expand to. Sparse files can describe dense arrays far larger than the
+   * file itself, so expansion past this limit throws instead of allocating.
+   */
+  static MAX_DENSE_ELEMENTS = Math.pow(2, 26);
+
   static _CLASS_TO_TYPEDARRAY = {
     mxSPARSE_CLASS: Float64Array,
     mxDOUBLE_CLASS: Float64Array,
@@ -256,6 +263,10 @@ class MatHeader {
    * Create matfile header and attach data buffer
    * @memberOf MatHeader
    * @param {ArrayBuffer} buf - Data buffer
+   * @param {object} [options]
+   * @param {boolean} [options.header_only=false] - Whether buf holds only the
+   *       start of the file; if so, size, dims, and flags are set but dview
+   *       is not
    *
    * @property {string} arrayName - name of the MATLAB variable
    * @property {string} arrayClassName - MATLAB class, e.g. 'mxDOUBLE_CLASS'
@@ -265,13 +276,16 @@ class MatHeader {
    * @property {boolean} logical - whether the array is logical
    * @property {TypedArray} dview - real values in column-major order
    * @property {TypedArray} [dviewImag] - imaginary values of complex arrays
-   * @throws {Error} for compressed (-v7) or HDF5 (-v7.3) MAT-files, and
-   *   for cell, struct, and object arrays
+   * @property {number} size - number of values, the product of dims
+   * @throws {Error} for compressed (-v7) or HDF5 (-v7.3) MAT-files, for
+   *   cell, struct, and object arrays, and for truncated or inconsistent
+   *   data elements
    */
-  constructor(buf) {
+  constructor(buf, options) {
     this.file = null;
     this.file_name = null;
     this.buf = buf;
+    this._headerOnly = Boolean(options && options.header_only);
     if (this.buf != null) {
       const dvhdr = new DataView(this.buf);
       this.headerStr = ab2str(
@@ -314,6 +328,7 @@ class MatHeader {
         dvhdr,
         MatHeader.firstDataTypeOffsetBegin - 1,
         littleEndian,
+        Infinity,
       );
       this.dataType = element.type;
       this.dataTypeName = MatHeader._dataType(element.type).name;
@@ -326,7 +341,18 @@ class MatHeader {
       if (this.dataTypeName !== 'miMATRIX') {
         throw new Error(`Expected miMATRIX data, found ${this.dataTypeName}`);
       }
-      this._readMatrix(dvhdr, element.data, littleEndian);
+      const elementEnd = element.data + element.nbytes;
+      if (elementEnd > this.buf.byteLength && !this._headerOnly) {
+        throw new Error(
+          `Truncated MAT-file: data ends at byte ${elementEnd} but the file has ${this.buf.byteLength} bytes`,
+        );
+      }
+      this._readMatrix(
+        dvhdr,
+        element.data,
+        littleEndian,
+        Math.min(elementEnd, this.buf.byteLength),
+      );
     }
   }
 
@@ -335,15 +361,28 @@ class MatHeader {
    * element format, the byte count and type share one 4-byte word and the
    * data follows in the next 4 bytes.
    *
+   * Throws if the tag or its data runs past `end`, the end of the
+   * enclosing element.
+   *
    * @memberOf MatHeader
    * @private
    * @returns {{type: number, nbytes: number, data: number, next: number}}
    *   the data type, byte count, data offset, and offset of the next element
    */
-  static _readTag(dv, offset, littleEndian) {
+  static _readTag(dv, offset, littleEndian, end) {
+    if (offset + 8 > end) {
+      throw new Error(
+        `Truncated MAT-file: data element tag at byte ${offset} runs past byte ${end}`,
+      );
+    }
     const word = dv.getUint32(offset, littleEndian);
     const smallBytes = word >>> 16;
     if (smallBytes) {
+      if (smallBytes > 4) {
+        throw new Error(
+          `Invalid MAT-file: small data element at byte ${offset} claims ${smallBytes} bytes`,
+        );
+      }
       return {
         type: word & 0xffff,
         nbytes: smallBytes,
@@ -352,6 +391,11 @@ class MatHeader {
       };
     }
     const nbytes = dv.getUint32(offset + 4, littleEndian);
+    if (offset + 8 + nbytes > end) {
+      throw new Error(
+        `Truncated MAT-file: data element at byte ${offset} runs past byte ${end}`,
+      );
+    }
     return {
       type: word,
       nbytes: nbytes,
@@ -373,14 +417,19 @@ class MatHeader {
   }
 
   /**
-   * Parses the subelements of the miMATRIX element whose data starts at
-   * `offset`: array flags, dimensions, name, then the values.
+   * Parses the subelements of the miMATRIX element whose data runs from
+   * `offset` to `end`: array flags, dimensions, name, then the values.
    *
    * @memberOf MatHeader
    * @private
    */
-  _readMatrix(dv, offset, littleEndian) {
-    let tag = MatHeader._readTag(dv, offset, littleEndian);
+  _readMatrix(dv, offset, littleEndian, end) {
+    let tag = MatHeader._readTag(dv, offset, littleEndian, end);
+    if (MatHeader._dataType(tag.type).name !== 'miUINT32' || tag.nbytes !== 8) {
+      throw new Error(
+        'Invalid MAT-file: array flags must be 8 bytes of miUINT32',
+      );
+    }
     const flags = dv.getUint32(tag.data, littleEndian);
     this.arrayClassName = MatHeader.arrayClassNames[flags & 0xff];
     if (this.arrayClassName === undefined) {
@@ -390,29 +439,146 @@ class MatHeader {
     this.global = (flags & 0x0400) !== 0;
     this.logical = (flags & 0x0200) !== 0;
 
-    tag = MatHeader._readTag(dv, tag.next, littleEndian);
+    tag = MatHeader._readTag(dv, tag.next, littleEndian, end);
     this.dims = Array.prototype.slice.call(
       this._readValues(dv, tag, littleEndian, Int32Array),
     );
-
-    tag = MatHeader._readTag(dv, tag.next, littleEndian);
-    this.arrayName = ab2str(this.buf.slice(tag.data, tag.data + tag.nbytes));
-
-    if (this.arrayClassName === 'mxSPARSE_CLASS') {
-      this._readSparse(dv, tag.next, littleEndian);
-      return;
+    if (this.dims.length < 2 || this.dims.some((dim) => dim < 0)) {
+      throw new Error(
+        `Invalid MAT-file: dimensions [${this.dims}] must be at least two non-negative integers`,
+      );
     }
+    this.size = this.dims.reduce((product, dim) => product * dim, 1);
+
+    tag = MatHeader._readTag(dv, tag.next, littleEndian, end);
+    const nameType = MatHeader._dataType(tag.type).name;
+    if (nameType !== 'miINT8' && nameType !== 'miUTF8') {
+      throw new Error(`Invalid MAT-file: array name has type ${nameType}`);
+    }
+    this.arrayName = ab2str(this.buf.slice(tag.data, tag.data + tag.nbytes));
 
     const Values = MatHeader._CLASS_TO_TYPEDARRAY[this.arrayClassName];
     if (Values === undefined && this.arrayClassName !== 'mxCHAR_CLASS') {
       throw new Error(`${this.arrayClassName} arrays are not supported`);
     }
-    tag = MatHeader._readTag(dv, tag.next, littleEndian);
-    this.dview = this._readValues(dv, tag, littleEndian, Values);
-    if (this.complex) {
-      tag = MatHeader._readTag(dv, tag.next, littleEndian);
-      this.dviewImag = this._readValues(dv, tag, littleEndian, Values);
+    if (this._headerOnly) {
+      return;
     }
+
+    this._unsafeInt64Count = 0;
+    if (this.arrayClassName === 'mxSPARSE_CLASS') {
+      this._readSparse(dv, tag.next, littleEndian, end);
+    } else {
+      tag = MatHeader._readTag(dv, tag.next, littleEndian, end);
+      this.dview = this._readArrayValues(dv, tag, littleEndian, Values);
+      this._checkCount(this.dview, this.size, 'real');
+      if (this.complex) {
+        tag = MatHeader._readTag(dv, tag.next, littleEndian, end);
+        this.dviewImag = this._readArrayValues(dv, tag, littleEndian, Values);
+        this._checkCount(this.dviewImag, this.size, 'imaginary');
+      }
+    }
+    if (this._unsafeInt64Count) {
+      console.warn(
+        `${this._unsafeInt64Count} 64-bit integer values in ${this.arrayName} are too large for a JS number and were read as +/-Infinity.`,
+      );
+    }
+  }
+
+  /**
+   * Reads the values of a non-sparse array, decoding UTF-8 char arrays to
+   * UTF-16 code units like MATLAB's char.
+   *
+   * @memberOf MatHeader
+   * @private
+   */
+  _readArrayValues(dv, tag, littleEndian, Values) {
+    if (
+      this.arrayClassName === 'mxCHAR_CLASS' &&
+      MatHeader._dataType(tag.type).name === 'miUTF8'
+    ) {
+      return MatHeader._decodeUtf8(
+        new Uint8Array(dv.buffer, tag.data, tag.nbytes),
+      );
+    }
+    return this._readValues(dv, tag, littleEndian, Values);
+  }
+
+  /**
+   * Throws unless `values` holds exactly `expected` values.
+   *
+   * @memberOf MatHeader
+   * @private
+   */
+  _checkCount(values, expected, part) {
+    if (values.length !== expected) {
+      throw new Error(
+        `Invalid MAT-file: ${this.arrayName} has ${values.length} ${part} values but its dimensions [${this.dims}] need ${expected}`,
+      );
+    }
+  }
+
+  /**
+   * Decodes UTF-8 bytes into UTF-16 code units.
+   *
+   * @memberOf MatHeader
+   * @private
+   * @param {Uint8Array} bytes
+   * @returns {Uint16Array}
+   */
+  static _decodeUtf8(bytes) {
+    const units = new Uint16Array(bytes.length);
+    let n = 0;
+    let i = 0;
+    const invalid = () =>
+      new Error(`Invalid MAT-file: bad UTF-8 in char data at byte ${i}`);
+    while (i < bytes.length) {
+      const b0 = bytes[i];
+      let need;
+      let cp;
+      let min;
+      if (b0 < 0x80) {
+        units[n++] = b0;
+        i++;
+        continue;
+      } else if (b0 >= 0xc2 && b0 < 0xe0) {
+        need = 1;
+        cp = b0 & 0x1f;
+        min = 0x80;
+      } else if (b0 >= 0xe0 && b0 < 0xf0) {
+        need = 2;
+        cp = b0 & 0x0f;
+        min = 0x800;
+      } else if (b0 >= 0xf0 && b0 < 0xf5) {
+        need = 3;
+        cp = b0 & 0x07;
+        min = 0x10000;
+      } else {
+        throw invalid();
+      }
+      if (i + need >= bytes.length) {
+        throw invalid();
+      }
+      for (let k = 1; k <= need; k++) {
+        const b = bytes[i + k];
+        if ((b & 0xc0) !== 0x80) {
+          throw invalid();
+        }
+        cp = (cp << 6) | (b & 0x3f);
+      }
+      if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp < 0xe000)) {
+        throw invalid();
+      }
+      if (cp >= 0x10000) {
+        cp -= 0x10000;
+        units[n++] = 0xd800 | (cp >> 10);
+        units[n++] = 0xdc00 | (cp & 0x3ff);
+      } else {
+        units[n++] = cp;
+      }
+      i += need + 1;
+    }
+    return units.slice(0, n);
   }
 
   /**
@@ -422,15 +588,38 @@ class MatHeader {
    * @memberOf MatHeader
    * @private
    */
-  _readSparse(dv, offset, littleEndian) {
+  _readSparse(dv, offset, littleEndian, end) {
+    if (this.dims.length !== 2) {
+      throw new Error(
+        `Invalid MAT-file: sparse arrays must be 2-D, not [${this.dims}]`,
+      );
+    }
     const rows = this.dims[0];
     const cols = this.dims[1];
     const Values = this.logical ? Uint8Array : Float64Array;
+    const denseCount = rows * cols * (this.complex ? 2 : 1);
+    if (denseCount > MatHeader.MAX_DENSE_ELEMENTS) {
+      throw new Error(
+        `Sparse array ${this.arrayName} [${this.dims}] would expand to ${denseCount} values, more than MatHeader.MAX_DENSE_ELEMENTS (${MatHeader.MAX_DENSE_ELEMENTS})`,
+      );
+    }
 
-    let tag = MatHeader._readTag(dv, offset, littleEndian);
+    let tag = MatHeader._readTag(dv, offset, littleEndian, end);
     const ir = this._readValues(dv, tag, littleEndian, Int32Array);
-    tag = MatHeader._readTag(dv, tag.next, littleEndian);
+    tag = MatHeader._readTag(dv, tag.next, littleEndian, end);
     const jc = this._readValues(dv, tag, littleEndian, Int32Array);
+    const nnz = jc[cols];
+    const valid =
+      jc.length === cols + 1 &&
+      jc[0] === 0 &&
+      nnz <= ir.length &&
+      jc.every((v, i) => i === 0 || v >= jc[i - 1]) &&
+      ir.subarray(0, nnz).every((row) => row >= 0 && row < rows);
+    if (!valid) {
+      throw new Error(
+        `Invalid MAT-file: sparse indices of ${this.arrayName} don't match its dimensions [${this.dims}]`,
+      );
+    }
     // Column `col` holds values jc[col] .. jc[col + 1] - 1, at rows ir[k]
     const densify = (values) => {
       const dense = new Values(rows * cols);
@@ -442,11 +631,19 @@ class MatHeader {
       return dense;
     };
 
-    tag = MatHeader._readTag(dv, tag.next, littleEndian);
-    this.dview = densify(this._readValues(dv, tag, littleEndian, Values));
+    const readNonzeros = (part) => {
+      tag = MatHeader._readTag(dv, tag.next, littleEndian, end);
+      const values = this._readValues(dv, tag, littleEndian, Values);
+      if (values.length < nnz) {
+        throw new Error(
+          `Invalid MAT-file: sparse array ${this.arrayName} has ${values.length} ${part} values but its indices need ${nnz}`,
+        );
+      }
+      return densify(values);
+    };
+    this.dview = readNonzeros('real');
     if (this.complex) {
-      tag = MatHeader._readTag(dv, tag.next, littleEndian);
-      this.dviewImag = densify(this._readValues(dv, tag, littleEndian, Values));
+      this.dviewImag = readNonzeros('imaginary');
     }
   }
 
@@ -462,10 +659,17 @@ class MatHeader {
     if (dataType.size === null) {
       throw new Error(`Expected numeric data, found ${dataType.name}`);
     }
+    if (tag.nbytes % dataType.size !== 0) {
+      throw new Error(
+        `Invalid MAT-file: ${tag.nbytes} bytes isn't a whole number of ${dataType.name} values`,
+      );
+    }
     const count = tag.nbytes / dataType.size;
     if (MatHeader._MAT_TO_TYPEDARRAY[dataType.name] === undefined) {
-      // 64-bit integers
+      // 64-bit integers; values too large for a JS number become +/-Infinity
+      // and are counted so the caller can warn once
       const values = new (Values || Float64Array)(count);
+      let unsafe = 0;
       for (let i = 0; i < count; i++) {
         values[i] = this.getDataWithType(
           dv,
@@ -473,7 +677,11 @@ class MatHeader {
           tag.data + i * dataType.size,
           littleEndian,
         );
+        if (!isFinite(values[i])) {
+          unsafe++;
+        }
       }
+      this._unsafeInt64Count = (this._unsafeInt64Count || 0) + unsafe;
       return values;
     }
     const values = this.createArray(
@@ -565,7 +773,12 @@ class MatHeader {
    * @param   littleEndian
    */
   setData(buf, dvhdr, currIndex, littleEndian) {
-    const tag = MatHeader._readTag(dvhdr, currIndex - 1, littleEndian);
+    const tag = MatHeader._readTag(
+      dvhdr,
+      currIndex - 1,
+      littleEndian,
+      buf.byteLength,
+    );
     this.dview = this._readValues(dvhdr, tag, littleEndian);
   }
 }

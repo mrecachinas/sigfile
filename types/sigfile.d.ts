@@ -1,5 +1,5 @@
-import { BlueHeader, BlueFileReader } from './bluefile';
-import { MatHeader, MatFileReader } from './matfile';
+import { BlueHeader, BlueFileReader } from "./bluefile";
+import { MatHeader, MatFileReader } from "./matfile";
 
 export declare const bluefile: {
   BlueHeader: typeof BlueHeader;

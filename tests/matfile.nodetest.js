@@ -277,4 +277,166 @@ describe('MatHeader data elements', () => {
     new MatHeader(await readArrayBuffer('matrix.mat'));
     expect(console.warn).not.toHaveBeenCalled();
   });
+  // Builds a little-endian level 5 MAT-file holding one miMATRIX
+  const MI = { INT8: 1, INT32: 5, UINT32: 6, DOUBLE: 9, UINT64: 13, UTF8: 16 };
+  const element = (type, bytes) => {
+    const padded = Math.ceil(bytes.length / 8) * 8;
+    const out = new Uint8Array(8 + padded);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, type, true);
+    dv.setUint32(4, bytes.length, true);
+    out.set(bytes, 8);
+    return out;
+  };
+  const bytesOf = (Type, values) => new Uint8Array(new Type(values).buffer);
+  const concat = (parts) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
+  };
+  const makeMat = ({ cls, complex = false, dims, values }) => {
+    const flags = cls | (complex ? 0x0800 : 0);
+    const matrix = concat([
+      element(MI.UINT32, bytesOf(Uint32Array, [flags, 0])),
+      element(MI.INT32, bytesOf(Int32Array, dims)),
+      element(MI.INT8, new TextEncoder().encode('x')),
+      ...values.map(([type, bytes]) => element(type, bytes)),
+    ]);
+    const header = new Uint8Array(128).fill(32);
+    header.set(new TextEncoder().encode('MATLAB 5.0 MAT-file'));
+    new DataView(header.buffer).setUint16(124, 0x0100, true);
+    header.set(new TextEncoder().encode('IM'), 126);
+    return concat([header, element(14, matrix)]).buffer;
+  };
+  const doubles = (values) => [MI.DOUBLE, bytesOf(Float64Array, values)];
+  const mxDOUBLE = 6;
+
+  it('should read a hand-built MAT-file', () => {
+    const hdr = new MatHeader(
+      makeMat({ cls: mxDOUBLE, dims: [1, 2], values: [doubles([3, 4])] }),
+    );
+    expect(Array.from(hdr.dview)).to.eql([3, 4]);
+    expect(hdr.size).to.equal(2);
+  });
+
+  it('should decode UTF-8 char arrays to UTF-16 code units', () => {
+    const text = 'é€😀';
+    const hdr = new MatHeader(
+      makeMat({
+        cls: 4,
+        dims: [1, 4],
+        values: [[MI.UTF8, new TextEncoder().encode(text)]],
+      }),
+    );
+    expect(String.fromCharCode(...hdr.dview)).to.equal(text);
+    expect(hdr.dview.length).to.equal(4);
+  });
+
+  it('should reject invalid UTF-8 char data', () => {
+    const buf = makeMat({
+      cls: 4,
+      dims: [1, 1],
+      values: [[MI.UTF8, new Uint8Array([0xc3])]],
+    });
+    expect(() => new MatHeader(buf)).to.throw(/bad UTF-8/);
+  });
+
+  it('should reject values that do not match the dimensions', () => {
+    const buf = makeMat({
+      cls: mxDOUBLE,
+      dims: [1, 2],
+      values: [doubles([1])],
+    });
+    expect(() => new MatHeader(buf)).to.throw(/has 1 real values/);
+  });
+
+  it('should reject imaginary values that do not match the real values', () => {
+    const buf = makeMat({
+      cls: mxDOUBLE,
+      complex: true,
+      dims: [1, 2],
+      values: [doubles([1, 2]), doubles([1])],
+    });
+    expect(() => new MatHeader(buf)).to.throw(/has 1 imaginary values/);
+  });
+
+  it('should reject values that are not a whole number of elements', () => {
+    const buf = makeMat({
+      cls: mxDOUBLE,
+      dims: [1, 1],
+      values: [[MI.DOUBLE, new Uint8Array(12)]],
+    });
+    expect(() => new MatHeader(buf)).to.throw(/whole number/);
+  });
+
+  it('should reject a data element that runs past its matrix', () => {
+    const buf = makeMat({
+      cls: mxDOUBLE,
+      dims: [1, 1],
+      values: [doubles([1])],
+    });
+    // Grow the value element's byte count past the end of the miMATRIX
+    const dv = new DataView(buf);
+    const valueTag = buf.byteLength - 16;
+    dv.setUint32(valueTag + 4, 64, true);
+    expect(() => new MatHeader(buf)).to.throw(/runs past/);
+  });
+
+  it('should reject a truncated MAT-file', async () => {
+    const buf = (await readArrayBuffer('sin.mat')).slice(0, 1024);
+    expect(() => new MatHeader(buf)).to.throw(/Truncated MAT-file/);
+  });
+
+  it('should read only the header when asked', async () => {
+    const buf = (await readArrayBuffer('sin.mat')).slice(0, 512);
+    const hdr = new MatHeader(buf, { header_only: true });
+    const full = new MatHeader(await readArrayBuffer('sin.mat'));
+    expect(hdr.dview).to.be.undefined;
+    expect(hdr.size).to.equal(full.dview.length);
+    expect(hdr.dims).to.eql(full.dims);
+  });
+
+  it('should refuse to expand sparse arrays past MAX_DENSE_ELEMENTS', async () => {
+    const buf = await readArrayBuffer('sparse.mat');
+    const full = new MatHeader(buf);
+    const limit = MatHeader.MAX_DENSE_ELEMENTS;
+    try {
+      MatHeader.MAX_DENSE_ELEMENTS = full.dview.length - 1;
+      expect(() => new MatHeader(buf)).to.throw(/MAX_DENSE_ELEMENTS/);
+      MatHeader.MAX_DENSE_ELEMENTS = full.dview.length;
+      expect(new MatHeader(buf).dview.length).to.equal(full.dview.length);
+    } finally {
+      MatHeader.MAX_DENSE_ELEMENTS = limit;
+    }
+  });
+
+  it('should count complex parts against MAX_DENSE_ELEMENTS', async () => {
+    const buf = await readArrayBuffer('sparse_complex.mat');
+    const full = new MatHeader(buf);
+    const limit = MatHeader.MAX_DENSE_ELEMENTS;
+    try {
+      MatHeader.MAX_DENSE_ELEMENTS = full.dview.length;
+      expect(() => new MatHeader(buf)).to.throw(/MAX_DENSE_ELEMENTS/);
+    } finally {
+      MatHeader.MAX_DENSE_ELEMENTS = limit;
+    }
+  });
+
+  it('should warn once for many 64-bit values that do not fit', () => {
+    const big = new BigUint64Array(1000).fill(1n << 60n);
+    const hdr = new MatHeader(
+      makeMat({
+        cls: 15,
+        dims: [1, 1000],
+        values: [[MI.UINT64, new Uint8Array(big.buffer)]],
+      }),
+    );
+    expect(hdr.dview[0]).to.equal(Infinity);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(console.warn.mock.calls[0][0]).to.contain('1000 64-bit');
+  });
 });

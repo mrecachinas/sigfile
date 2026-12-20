@@ -190,9 +190,49 @@ describe('BlueHeader big-endian', () => {
     expect(new BlueHeader(swapped).dview.buffer).to.not.equal(swapped);
   });
 
+  it('should honor an explicit zero offset', () => {
+    const hdr = new BlueHeader(null);
+    hdr.format = 'SI';
+    hdr['class'] = 1;
+    const buf = new Uint8Array([0, 1, 0, 2]).buffer;
+    hdr.setData(buf, 0, 2, false);
+    expect(Array.from(hdr.dview)).to.eql([1]);
+
+    const native = new Uint8Array([1, 0, 2, 0]).buffer;
+    hdr.setData(native, 0, 4, true);
+    expect(Array.from(hdr.dview)).to.eql([1, 2]);
+    expect(hdr.dview.buffer).to.equal(native);
+  });
+
+  it('should byte-swap a whole other-order buffer', () => {
+    const hdr = new BlueHeader(null);
+    hdr.format = 'SI';
+    hdr['class'] = 1;
+    hdr.setData(
+      new Uint8Array([0, 1, 0, 2]).buffer,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(Array.from(hdr.dview)).to.eql([1, 2]);
+  });
+
+  it('should not expose packed-bit padding as samples', async () => {
+    const buf = await readArrayBuffer('scalarpacked.tmp');
+    // Declare 9 bits of data: one byte plus one bit of the next
+    new DataView(buf).setFloat64(40, 9 / 8, true);
+    const hdr = new BlueHeader(buf);
+    expect(hdr.dview.length).to.equal(9);
+    expect(hdr.size).to.equal(9);
+    expect(hdr.dview.subarray()).to.have.length(9);
+    expect(hdr.dview[9]).to.be.undefined;
+  });
+
   it('should support big-endian data on header-only reads', async () => {
     const buf = await readArrayBuffer('sin.tmp');
-    const hdr = new BlueHeader(bluefileToBigEndian(buf).slice(0, 512));
+    const hdr = new BlueHeader(bluefileToBigEndian(buf).slice(0, 512), {
+      header_only: true,
+    });
     expect(hdr.size).to.equal(4096);
     expect(hdr.dview).to.be.undefined;
   });
