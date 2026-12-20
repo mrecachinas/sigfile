@@ -1,11 +1,83 @@
 import { parseURL } from './util';
 import { ChunkedDataView } from './chunked-dataview';
 
+async function readBlobRange(blob, start, end, signal) {
+  signal?.throwIfAborted();
+  const read = blob.slice(start, end).arrayBuffer();
+  if (!signal) return read;
+
+  let onAbort;
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+  try {
+    const buffer = await Promise.race([aborted, read]);
+    signal.throwIfAborted();
+    return buffer;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function rejectRange(response, message) {
+  const error = new Error(message);
+  try {
+    await response.body?.cancel();
+  } catch (cause) {
+    error.cause = cause;
+  }
+  throw error;
+}
+
+async function fetchByteRange(href, start, end, signal, allowShortEOF = false) {
+  signal?.throwIfAborted();
+  const response = await fetch(href, {
+    signal,
+    headers: { Range: `bytes=${start}-${end - 1}` },
+  });
+  if (response.status !== 206) {
+    return rejectRange(
+      response,
+      `HTTP Range request expected 206, got ${response.status}`,
+    );
+  }
+
+  const contentRange = response.headers.get('Content-Range');
+  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange ?? '');
+  const first = Number(match?.[1]);
+  const last = Number(match?.[2]);
+  const total = match?.[3] === '*' ? undefined : Number(match?.[3]);
+  if (
+    first !== start ||
+    !Number.isSafeInteger(last) ||
+    last < first ||
+    (total !== undefined && (!Number.isSafeInteger(total) || last >= total)) ||
+    (last !== end - 1 &&
+      !(allowShortEOF && last < end - 1 && last === total - 1))
+  ) {
+    return rejectRange(
+      response,
+      `Invalid Content-Range for bytes=${start}-${end - 1}: ${contentRange}`,
+    );
+  }
+
+  const buffer = await response.arrayBuffer();
+  signal?.throwIfAborted();
+  if (buffer.byteLength !== last - first + 1) {
+    throw new Error(
+      'HTTP Range response byte length does not match Content-Range',
+    );
+  }
+  return buffer;
+}
+
 /**
  * Attach lazy data access methods to a header object.
  * @private
  */
-function _attachLazyAccess(hdr, chunkedView) {
+function _attachLazyAccess(hdr, chunkedView, signal) {
   hdr._chunkedView = chunkedView;
 
   /**
@@ -16,6 +88,7 @@ function _attachLazyAccess(hdr, chunkedView) {
    * @returns {Promise<TypedArray>}
    */
   hdr.getDataSlice = async function (elementStart, elementEnd) {
+    signal?.throwIfAborted();
     const bps = this.bps || 4;
     const spa = this.spa || 1;
     const bytesPerElement = bps * spa;
@@ -26,6 +99,7 @@ function _attachLazyAccess(hdr, chunkedView) {
     const byteStart = elementStart * bytesPerElement;
     const byteEnd = elementEnd * bytesPerElement;
     const buf = await this._chunkedView.getRange(byteStart, byteEnd);
+    signal?.throwIfAborted();
     return new TypedArrayClass(buf);
   };
 
@@ -96,11 +170,11 @@ class BaseFileReader {
    *
    * @memberof BaseFileReader
    * @param {File} theFile - a File object for the Bluefile or Matfile
-   * @param {function} onload - callback when the file has been read (ignored when lazy)
+   * @param {function|null|undefined} onload - callback in eager mode; omit or pass null in lazy mode
    * @param {object} [options] - read options
    * @param {boolean} [options.lazy=false] - if true, only load header; data fetched on demand
    * @param {AbortSignal} [options.signal] - AbortSignal for cancellation (lazy mode only)
-   * @returns {AbortController|Promise<object>} When lazy, returns a Promise; otherwise void
+   * @returns {void|Promise<object>} When lazy, returns a Promise; otherwise void
    */
   read(theFile, onload, options = {}) {
     if (!options.lazy) {
@@ -108,35 +182,30 @@ class BaseFileReader {
       return;
     }
 
-    const { signal } = options;
-    if (signal?.aborted) {
-      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    if (onload !== null && onload !== undefined) {
+      return Promise.reject(
+        new TypeError('Lazy reads do not accept a callback'),
+      );
     }
 
-    const headerBlob = theFile.slice(0, 512);
-    return headerBlob.arrayBuffer().then((headerBuf) => {
+    const { signal } = options;
+    return readBlobRange(theFile, 0, 512, signal).then((headerBuf) => {
+      signal?.throwIfAborted();
       const hdr = new this.header_class(headerBuf, this.options);
       hdr.file = theFile;
       hdr.file_name = theFile.name;
 
       const dataStart = hdr.data_start || 512;
-      const dataSize = hdr.data_size || (theFile.size - dataStart);
+      const dataSize = hdr.data_size || theFile.size - dataStart;
 
       _attachLazyAccess(
         hdr,
         new ChunkedDataView({
-          fetcher: (start, end) => {
-            if (signal?.aborted) {
-              return Promise.reject(
-                new DOMException('Aborted', 'AbortError'),
-              );
-            }
-            return theFile
-              .slice(dataStart + start, dataStart + end)
-              .arrayBuffer();
-          },
+          fetcher: (start, end) =>
+            readBlobRange(theFile, dataStart + start, dataStart + end, signal),
           totalByteLength: dataSize,
         }),
+        signal,
       );
 
       return hdr;
@@ -149,10 +218,11 @@ class BaseFileReader {
    * When called with `{ lazy: true }`, fetches only the 512-byte header
    * using an HTTP Range request. Data is fetched on demand via
    * `hdr.getDataSlice(start, end)` using subsequent Range requests.
+   * The server must support byte ranges and expose Content-Range to cross-origin clients.
    *
    * @memberof BaseFileReader
    * @param {string} href - the URL for the Bluefile or Matfile
-   * @param {function} onload - callback when the header has been read (ignored when lazy)
+   * @param {function|null|undefined} onload - callback in eager mode; omit or pass null in lazy mode
    * @param {object} [options] - read options
    * @param {boolean} [options.lazy=false] - if true, only load header; data fetched on demand
    * @param {AbortSignal} [options.signal] - AbortSignal for cancellation
@@ -184,54 +254,33 @@ class BaseFileReader {
       return controller;
     }
 
-    const { signal } = options;
-    if (signal?.aborted) {
-      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    if (onload !== null && onload !== undefined) {
+      return Promise.reject(
+        new TypeError('Lazy reads do not accept a callback'),
+      );
     }
 
-    return fetch(href, {
-      signal,
-      headers: { Range: 'bytes=0-511' },
-    }).then((headerResponse) => {
-      if (!headerResponse.ok && headerResponse.status !== 206) {
-        throw new Error(`HTTP error: ${headerResponse.status}`);
-      }
+    const { signal } = options;
+    return fetchByteRange(href, 0, 512, signal, true).then((headerBuf) => {
+      signal?.throwIfAborted();
+      const hdr = new this.header_class(headerBuf, this.options);
+      const fileUrl = parseURL(href);
+      hdr.file_name = fileUrl.file;
 
-      return headerResponse.arrayBuffer().then((headerBuf) => {
-        const hdr = new this.header_class(headerBuf, this.options);
-        const fileUrl = parseURL(href);
-        hdr.file_name = fileUrl.file;
+      const dataStart = hdr.data_start || 512;
+      const dataSize = hdr.data_size || 0;
 
-        const dataStart = hdr.data_start || 512;
-        const dataSize = hdr.data_size || 0;
+      _attachLazyAccess(
+        hdr,
+        new ChunkedDataView({
+          fetcher: (start, end) =>
+            fetchByteRange(href, dataStart + start, dataStart + end, signal),
+          totalByteLength: dataSize,
+        }),
+        signal,
+      );
 
-        _attachLazyAccess(
-          hdr,
-          new ChunkedDataView({
-            fetcher: (start, end) => {
-              if (signal?.aborted) {
-                return Promise.reject(
-                  new DOMException('Aborted', 'AbortError'),
-                );
-              }
-              const byteStart = dataStart + start;
-              const byteEnd = dataStart + end - 1;
-              return fetch(href, {
-                signal,
-                headers: { Range: `bytes=${byteStart}-${byteEnd}` },
-              }).then((r) => {
-                if (!r.ok && r.status !== 206) {
-                  throw new Error(`HTTP Range error: ${r.status}`);
-                }
-                return r.arrayBuffer();
-              });
-            },
-            totalByteLength: dataSize,
-          }),
-        );
-
-        return hdr;
-      });
+      return hdr;
     });
   }
 }
