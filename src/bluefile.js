@@ -310,7 +310,9 @@ class BlueHeader {
       (arrayBufferLittleEndian && !littleEndian) ||
       (arrayBufferBigEndian && littleEndian)
     ) {
-      throw new Error(`Not supported ${BlueHeader.ARRAY_BUFFER_ENDIANNESS} ${littleEndian}`);
+      throw new Error(
+        `Not supported ${BlueHeader.ARRAY_BUFFER_ENDIANNESS} ${littleEndian}`,
+      );
     }
     if (buf) {
       if (offset && data_end && offset < buf.byteLength) {
@@ -320,6 +322,9 @@ class BlueHeader {
       } else if (!offset) {
         this.dview = this.createArray(buf);
         this.size = this.dview.length / (this.spa * this.ape);
+      } else {
+        // Header-only read: the data isn't in buf, so derive size from the header
+        this.size = this.data_size / this.bpe;
       }
     } else {
       this.dview = this.createArray(null, null, this.size);
@@ -346,16 +351,20 @@ class BlueHeader {
     const dic_index = {};
     const dict_keywords = {};
     let ii = 0;
-    let temp_buf = buf.slice(offset, offset + lbuf);
+    const temp_buf = buf.slice(offset, offset + lbuf);
     const dvhdr = new DataView(temp_buf);
-    while (ii < lbuf) {
+    while (ii < dvhdr.byteLength) {
+      const remaining = dvhdr.byteLength - ii;
+      if (remaining < 8) {
+        throw new Error('Incomplete extended header keyword');
+      }
       idata = ii + 8;
       lkey = dvhdr.getUint32(ii, littleEndian);
-      if (lkey <= 0 || lkey > lbuf - ii) {
-        break;
+      lextra = dvhdr.getUint16(ii + 4, littleEndian);
+      ltag = dvhdr.getUint8(ii + 6);
+      if (lkey > remaining || lextra < 8 + ltag || lextra > lkey) {
+        throw new Error('Invalid extended header keyword size');
       }
-      lextra = dvhdr.getInt16(ii + 4, littleEndian);
-      ltag = dvhdr.getInt8(ii + 6);
       format = ab2str(temp_buf.slice(ii + 7, ii + 8));
       ldata = lkey - lextra;
       itag = idata + ldata;
@@ -363,6 +372,9 @@ class BlueHeader {
       if (format === 'A') {
         data = ab2str(temp_buf.slice(idata, idata + ldata));
       } else if (BlueHeader._XM_TO_DATAVIEW[format]) {
+        if (ldata < BlueHeader._BPS[format]) {
+          throw new Error(`Incomplete keyword data for tag ${tag}`);
+        }
         let parseFunc = BlueHeader._XM_TO_DATAVIEW[format];
         if (typeof parseFunc === 'string') {
           data = dvhdr[parseFunc](idata, littleEndian);
@@ -437,9 +449,15 @@ class BlueHeader {
     if (buf) {
       if (Array.isArray(buf) && Array.isArray(buf[0])) {
         // Flatten 2-D array into 1-D
-        length = buf.length * buf[0].length;
-        buf = buf.flat();
-        result = new TypedArray(buf, offset, length);
+        const flat = [];
+        buf.forEach((row) => {
+          if (Array.isArray(row)) {
+            row.forEach((value) => flat.push(value));
+          } else {
+            flat.push(row);
+          }
+        });
+        result = new TypedArray(flat);
       } else if (Array.isArray(buf) && ArrayBuffer.isView(buf[0])) {
         // Flatten 2-D array of TypedArrays
         length = buf.length * buf[0].length;

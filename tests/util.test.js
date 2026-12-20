@@ -158,46 +158,6 @@ describe('ab2str', () => {
       Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''),
     );
   });
-
-  it('should convert with apply', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    const result = ab2str(buf);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with apply with true', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    const result = ab2str(buf);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with apply as false', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    const result = ab2str(buf);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with undefined _applySupportsTypedArray', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    const result = ab2str(buf);
-    expect(result).to.eql('abc');
-  });
 });
 
 describe('str2ab', () => {

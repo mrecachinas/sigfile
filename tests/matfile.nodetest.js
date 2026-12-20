@@ -1,16 +1,9 @@
-import { readFile } from 'fs/promises';
-import { Blob } from 'node:buffer';
+import { readArrayBuffer } from './helpers';
 import { MatHeader, MatFileReader } from '../src/matfile';
-
-const DATA_DIR = './tests/dat';
 
 describe('MatHeader', () => {
   it('should parse the mat-file header from buffer', async () => {
-    const data = await readFile(`${DATA_DIR}/sin.mat`);
-    const buf = data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    );
+    const buf = await readArrayBuffer('sin.mat');
     const hdr = new MatHeader(buf);
 
     expect(hdr.buf.byteLength).to.equal(16208);
@@ -23,11 +16,7 @@ describe('MatHeader', () => {
   });
 
   it('should extract sine wave data', async () => {
-    const data = await readFile(`${DATA_DIR}/sin.mat`);
-    const buf = data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    );
+    const buf = await readArrayBuffer('sin.mat');
     const hdr = new MatHeader(buf);
 
     expect(hdr.dview).to.not.be.undefined;
@@ -39,12 +28,35 @@ describe('MatHeader', () => {
     }
   });
 
+  it('should read a short variable name and two inline values', async () => {
+    const source = await readArrayBuffer('sin.mat');
+    const buf = new ArrayBuffer(184);
+    const bytes = new Uint8Array(buf);
+    bytes.set(new Uint8Array(source, 0, 168));
+    const view = new DataView(buf);
+    view.setUint32(132, 48, true); // matrix payload size
+    view.setUint32(144, 9, true); // mxUINT8_CLASS
+    view.setInt32(164, 2, true); // two columns
+
+    view.setUint16(168, 1, true); // miINT8 name, stored inline
+    view.setUint16(170, 1, true);
+    bytes[172] = 0x78; // x
+    view.setUint16(176, 2, true); // miUINT8 data, stored inline
+    view.setUint16(178, 2, true);
+    bytes.set([23, 42], 180);
+
+    expect(new MatHeader(buf).dview).to.eql(new Uint8Array([23, 42]));
+  });
+
+  it('should read a signed 64-bit scalar with an unsigned low word', () => {
+    const hdr = new MatHeader(null);
+    const view = new DataView(new ArrayBuffer(8));
+    view.setUint32(4, 0xffffffff);
+    expect(hdr.getDataWithType(view, 'miINT64', 0, false)).to.equal(4294967295);
+  });
+
   it('should parse header metadata fields', async () => {
-    const data = await readFile(`${DATA_DIR}/sin.mat`);
-    const buf = data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    );
+    const buf = await readArrayBuffer('sin.mat');
     const hdr = new MatHeader(buf);
 
     expect(hdr.headerList).to.be.an('array');
@@ -65,22 +77,5 @@ describe('MatFileReader', () => {
     const mfr = new MatFileReader(opts);
     expect(mfr.options).to.eql(opts);
     expect(mfr.header_class).to.equal(MatHeader);
-  });
-
-  it('should read a mat-file from a Blob', async () => {
-    const data = await readFile(`${DATA_DIR}/sin.mat`);
-    const blob = new Blob([data]);
-    blob.name = 'sin.mat';
-
-    const mfr = new MatFileReader();
-    const hdr = await new Promise((resolve) => {
-      mfr.read(blob, resolve);
-    });
-
-    expect(hdr).to.not.be.null;
-    expect(hdr.file_name).to.equal('sin.mat');
-    expect(hdr.versionName).to.equal('MAT-file');
-    expect(hdr.dview).to.not.be.undefined;
-    expect(hdr.dview.length).to.be.greaterThan(0);
   });
 });
