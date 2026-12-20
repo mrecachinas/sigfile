@@ -222,11 +222,15 @@ class MatHeader {
    * Create matfile header and attach data buffer
    * @memberOf MatHeader
    * @param {array} buf - Data bffer
+   * @param {object} [options]
+   * @param {boolean} [options.header_only=false] - Whether buf holds only the
+   *       start of the file; if so, size is set but dview is not
    */
-  constructor(buf) {
+  constructor(buf, options) {
     this.file = null;
     this.file_name = null;
     this.buf = buf;
+    this._headerOnly = Boolean(options && options.header_only);
     if (this.buf != null) {
       const dvhdr = new DataView(this.buf);
       this.headerStr = ab2str(
@@ -424,7 +428,7 @@ class MatHeader {
       ? dv.getUint16(offset + 2, littleEndian)
       : dv.getUint32(offset + 4, littleEndian);
     const dataOffset = offset + (small ? 4 : 8);
-    if ((small && size > 4) || size > dv.byteLength - dataOffset) {
+    if (small && size > 4) {
       throw new Error('Invalid MAT-file element size');
     }
     return { type, size, offset: dataOffset, small };
@@ -448,7 +452,18 @@ class MatHeader {
     if (!info || !info.size || size % info.size !== 0) {
       throw new Error(`Invalid MAT-file data type or size: ${type}, ${size}`);
     }
-    this.dview = this.createArray(buf, offset, size / info.size, info.name);
+    this.size = size / info.size;
+    if (this._headerOnly) {
+      return;
+    }
+    const dataEnd = offset + size;
+    if (dataEnd > buf.byteLength) {
+      throw new Error(
+        `Truncated MAT-file: data ends at byte ${dataEnd} but the file has ${buf.byteLength} bytes`,
+      );
+    }
+
+    this.dview = this.createArray(buf, offset, this.size, info.name);
   }
 }
 
