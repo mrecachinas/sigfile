@@ -17,6 +17,17 @@ export type HeaderConstructor<T, O> = new (
   options?: O & HeaderOnlyOptions,
 ) => T;
 
+/** Read options accepted by every reader. */
+export interface EagerReadOptions {
+  lazy?: false;
+}
+
+/** Read options as the readers receive them at runtime. */
+export interface ReadOptions {
+  lazy?: boolean;
+  signal?: AbortSignal;
+}
+
 interface HeaderBase {
   file?: File | Blob | null;
   file_name?: string | null;
@@ -164,8 +175,20 @@ class BaseFileReader<T extends HeaderBase, O extends object = object> {
    * @param theFile - a File or Blob for the Bluefile or Matfile
    * @param onload - callback when the file has been read
    */
-  read(theFile: File | Blob, onload: OnLoadCallback<T>): void {
-    this._read(theFile, onload, false);
+  read(
+    theFile: File | Blob,
+    onload: OnLoadCallback<T>,
+    options?: EagerReadOptions,
+  ): void;
+  read(
+    theFile: File | Blob,
+    onload: OnLoadCallback<T> | null | undefined,
+    options?: ReadOptions,
+  ): Promise<unknown> | undefined {
+    if (options?.lazy) {
+      return this._readLazy(theFile, onload, options, false);
+    }
+    this._read(theFile, onload as OnLoadCallback<T>, false);
   }
 
   /**
@@ -177,7 +200,24 @@ class BaseFileReader<T extends HeaderBase, O extends object = object> {
    * @param onload - callback when the file has been read
    * @returns the in-flight request
    */
-  read_http(href: string, onload: OnLoadCallback<T>): XMLHttpRequest {
+  read_http(
+    href: string,
+    onload: OnLoadCallback<T>,
+    options?: EagerReadOptions,
+  ): XMLHttpRequest;
+  read_http(
+    href: string,
+    onload: OnLoadCallback<T> | null | undefined,
+    options?: ReadOptions,
+  ): XMLHttpRequest | Promise<unknown> {
+    if (options?.lazy) {
+      return this._readLazy(href, onload, options, true);
+    }
+    return this._readHttp(href, onload as OnLoadCallback<T>);
+  }
+
+  /** @private */
+  _readHttp(href: string, onload: OnLoadCallback<T>): XMLHttpRequest {
     const xhr = new XMLHttpRequest();
     xhr.open('GET', href, true);
     xhr.responseType = 'arraybuffer';
@@ -207,6 +247,22 @@ class BaseFileReader<T extends HeaderBase, O extends object = object> {
     };
     xhr.send();
     return xhr;
+  }
+
+  /**
+   * Internal method for lazy reads. Readers that support them override it.
+   *
+   * @private
+   */
+  _readLazy(
+    _source: File | Blob | string,
+    _onload: unknown,
+    _options: ReadOptions,
+    _isHttp: boolean,
+  ): Promise<unknown> {
+    return Promise.reject(
+      new Error('Lazy reads are only supported by BlueFileReader'),
+    );
   }
 }
 

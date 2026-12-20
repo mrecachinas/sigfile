@@ -142,6 +142,40 @@ mem.setData(new Float32Array(4));
 mem.setData([[1, 2], [3, 4]]);
 mem.setData([new Float32Array(2), new Float32Array(2)]);
 mem.setData(new ArrayBuffer(8), 0, 8, true);
+const samples = new BlueHeader(null).dview;
+if (samples && 'getBit' in samples) {
+  const bit: 0 | 1 | undefined = samples.getBit(0);
+  const indexedBit: 0 | 1 | undefined = samples[0];
+  // @ts-expect-error packed bit reads can be out of bounds
+  const requiredBit: 0 | 1 = samples[0];
+}
+
+async function lazy(file: File) {
+  const hdr = await bfr.read(file, null, { lazy: true });
+  const slice = await hdr.getDataSlice(0, 10);
+  const n: number = slice.length;
+  if ('getBit' in slice) {
+    const bit: 0 | 1 | undefined = slice.getBit(0);
+  }
+  // @ts-expect-error lazy headers have no dview
+  const len: number = hdr.dview.length;
+  hdr.clearCache();
+  const remote = await bfr.read_http('x.tmp', undefined, {
+    lazy: true,
+    signal: new AbortController().signal,
+  });
+  const range: [number, number] | null = remote.pendingExtHeaderRange();
+  // @ts-expect-error lazy reads don't take a callback
+  bfr.read(file, () => {}, { lazy: true });
+  // @ts-expect-error eager reads need a callback
+  bfr.read(file, null);
+  const eager: void = bfr.read(file, () => {});
+  // @ts-expect-error only BlueFileReader supports lazy reads
+  mfr.read(file, null, { lazy: true });
+  // @ts-expect-error only BlueFileReader supports lazy reads
+  mfr.read_http('x.mat', null, { lazy: true });
+}
+
 // @ts-expect-error setData doesn't accept strings
 mem.setData('abc');
 // @ts-expect-error unknown ext_header_type

@@ -90,6 +90,35 @@ above.
 
 Once a read starts, `onload` is called exactly once.
 
+### Lazy loading (Bluefiles)
+
+For large Bluefiles, `BlueFileReader` can read just the header and fetch data
+on demand. Pass `null` for the callback and `{ lazy: true }`; the read returns
+a Promise:
+
+```javascript
+const reader = new bluefile.BlueFileReader();
+const controller = new AbortController();
+const header = await reader.read_http(url, null, {
+  lazy: true,
+  signal: controller.signal, // optional
+});
+// Elements [100, 200): atoms for type 1000, frames of `subsize` atoms for
+// type 2000. Resolves to a typed array in host byte order, or a BitArray
+// for packed-bit (P) formats.
+const samples = await header.getDataSlice(100, 200);
+header.clearCache();
+```
+
+`read(file, null, { lazy: true })` does the same for a local `File` or `Blob`.
+The header has no `dview`. The extended header is read separately, wherever it
+is in the file. Up to 16 chunks of 64 KiB stay cached.
+
+`read_http` lazy reads use `fetch` with HTTP Range requests: the server must
+answer them with `206 Partial Content` and, cross-origin, expose
+`Content-Range`. They don't support `file://` URLs. `MatFileReader` doesn't
+support lazy reads and rejects them.
+
 ## Supported formats
 
 **Bluefiles** (type 1000 and 2000): headers and data in either byte order
@@ -115,6 +144,8 @@ save with `-v6` instead.
   This includes parse errors, which 0.1.x threw from inside the load handler,
   aborted requests (`err.name === 'AbortError'`), and timeouts
   (`'TimeoutError'`). 0.1.x never reported aborts or timeouts.
+- Packed Bluefile bit arrays return `undefined` for out-of-bounds reads.
+  Writes outside the logical length are ignored.
 - Packed-bit (`SP`) bluefiles: `dview` now covers only the data. 0.1.x also
   included the bits of the file's header, so `size` didn't match `data_size`.
 - MAT-file values use the array's MATLAB class, such as `Float64Array` for

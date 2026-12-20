@@ -2,6 +2,18 @@ import { BlueHeader } from '../src/bluefile';
 import { bluefileToBigEndian, readArrayBuffer } from './helpers';
 
 describe('BlueHeader', () => {
+  it('should read a header without the extended keywords or sample payload', async () => {
+    const buf = await readArrayBuffer('penny.prm');
+    const hdr = new BlueHeader(buf.slice(0, 512), { header_only: true });
+    expect(hdr.ext_size).to.equal(320);
+    expect(hdr.size).to.equal(128);
+    expect(hdr.dview).to.be.undefined;
+    const range = hdr.pendingExtHeaderRange()!;
+    expect(range).to.eql([131584, 131904]);
+    hdr.setExtHeader(buf.slice(...range));
+    expect(hdr.ext_header).to.eql(new BlueHeader(buf).ext_header);
+    expect(hdr.pendingExtHeaderRange()).to.be.null;
+  });
   it('should load keywords correctly from buffer', async () => {
     const buf = await readArrayBuffer('keyword_test_file.tmp');
     const hdr = new BlueHeader(buf, {});
@@ -158,25 +170,41 @@ describe('BlueHeader corrupt keywords', () => {
     return buf;
   };
 
-  it('should stop at a zero keyword length instead of looping forever', async () => {
-    const hdr = new BlueHeader(await withKeywordLength(0, 0));
-    expect(hdr.ext_header).to.eql({});
+  it('should reject a zero keyword length instead of looping forever', async () => {
+    const buf = await withKeywordLength(0, 0);
+    expect(() => new BlueHeader(buf)).to.throw(
+      'Invalid extended header keyword size',
+    );
   });
 
-  it('should stop at a keyword length past the extended header', async () => {
-    const hdr = new BlueHeader(await withKeywordLength(0, 0xffffffff));
-    expect(hdr.ext_header).to.eql({});
+  it('should reject a keyword length past the extended header', async () => {
+    const buf = await withKeywordLength(1, 0xffffffff);
+    expect(() => new BlueHeader(buf)).to.throw(
+      'Invalid extended header keyword size',
+    );
   });
 
-  it('should keep the keywords before a corrupt one', async () => {
-    const hdr = new BlueHeader(await withKeywordLength(1, 0), {
-      ext_header_type: 'list',
-    });
-    expect(hdr.ext_header).to.eql([{ tag: 'B_TEST', value: 123 }]);
+  it('should reject a keyword too short for its data', async () => {
+    const buf = await readArrayBuffer('keyword_test_file.tmp');
+    // The first keyword is B_TEST, format B (1 byte): claim no data bytes
+    const dv = new DataView(buf);
+    const lkey = dv.getUint32(512, true);
+    dv.setUint16(512 + 4, lkey, true);
+    dv.setUint8(512 + 6, lkey - 8);
+    expect(() => new BlueHeader(buf)).to.throw(/Incomplete keyword data/);
   });
 });
 
-describe('BlueHeader.setData with large 2-D arrays', () => {
+describe('BlueHeader.setData with 2-D arrays', () => {
+  it('should flatten rows from a single-argument setData call', () => {
+    const hdr = new BlueHeader(null);
+    hdr.format = 'SI';
+    hdr.class = 1;
+    hdr.setData([[1, 2], [3]]);
+    expect(hdr.dview).to.eql(new Int16Array([1, 2, 3]));
+    expect(hdr.size).to.equal(3);
+  });
+
   it('should flatten more rows than apply() accepts as arguments', () => {
     const rows = 500000;
     const data: number[][] = [];

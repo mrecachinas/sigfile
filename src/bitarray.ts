@@ -26,13 +26,19 @@ class BitArray {
    * // 16 bits starting at byte 512
    * const arr = new BitArray(buffer, 512, 16);
    *
-   * @param buf - Either an existing buffer containing data or a number
-   *   indicating the size of the BitArray in bits
+   * @param buf - Either an existing buffer containing data or a
+   *   non-negative integer bit count
+   * @throws {RangeError} if `buf` is a negative or non-integer bit count
    * @param byteOffset - Byte offset into `buf` where the bits start
    * @param length - Number of bits; defaults to the rest of `buf`
    */
   constructor(buf: ArrayBuffer | number, byteOffset?: number, length?: number) {
-    if (!(buf instanceof ArrayBuffer) && typeof buf === 'number') {
+    if (typeof buf === 'number') {
+      if (!Number.isSafeInteger(buf) || buf < 0) {
+        throw new RangeError(
+          'BitArray length must be a non-negative safe integer',
+        );
+      }
       this.buffer = new ArrayBuffer(Math.ceil(buf / 8));
       this.u8 = new Uint8Array(this.buffer);
       this._length = buf;
@@ -89,10 +95,10 @@ class BitArray {
    * arr.getBit(0)
    */
   getBit(idx: number): BitValue | undefined {
-    if (!(idx >= 0 && idx < this._length)) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= this._length) {
       return undefined;
     }
-    const v = this.u8[idx >> 3]!;
+    const v = this.u8[Math.floor(idx / 8)]!;
     const off = idx & 0x7;
     return ((v >> (7 - off)) & 1) as BitValue;
   }
@@ -107,14 +113,15 @@ class BitArray {
    * undefined sets it to 0. Indices outside the array are ignored.
    */
   setBit(idx: number, val?: number): void {
-    if (!(idx >= 0 && idx < this._length)) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= this._length) {
       return;
     }
+    const byte = Math.floor(idx / 8);
     const off = idx & 0x7;
     if (val) {
-      this.u8[idx >> 3]! |= 0x80 >> off;
+      this.u8[byte]! |= 0x80 >> off;
     } else {
-      this.u8[idx >> 3]! &= ~(0x80 >> off);
+      this.u8[byte]! &= ~(0x80 >> off);
     }
   }
 
@@ -122,7 +129,7 @@ class BitArray {
   setArray(array: ArrayLike<number>): void {
     // Iterate over `array.length` in case `.forEach`
     // hasn't been defined for `array`'s type
-    const len = array.length;
+    const len = Math.min(array.length, this.length);
     for (let i = 0; i < len; i++) {
       this.setBit(i, array[i]);
     }
@@ -131,11 +138,11 @@ class BitArray {
   /**
    * Returns the bits in [start, stop); the whole array by default.
    */
-  subarray(start?: number, stop?: number): BitValue[] {
+  subarray(start?: number | null, stop?: number | null): BitValue[] {
     const sub: BitValue[] = [];
-    start = start == null ? 0 : start;
+    start = Math.trunc(start ?? 0);
     start = start < 0 ? 0 : start;
-    stop = stop == null ? this.length : stop;
+    stop = Math.trunc(stop ?? this.length);
     stop = stop > this.length ? this.length : stop;
     for (let i = start; i < stop; i++) {
       sub.push(this.getBit(i)!);
@@ -143,7 +150,8 @@ class BitArray {
     return sub;
   }
 
-  [index: number]: BitValue;
+  /** The bit at an index, or undefined past the end. */
+  [index: number]: BitValue | undefined;
 }
 
 export default BitArray;

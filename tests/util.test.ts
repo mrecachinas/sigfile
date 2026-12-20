@@ -221,6 +221,15 @@ describe('ab2str', () => {
     }
   });
 
+  it('should map every byte to the matching code unit across a large buffer', () => {
+    const bytes = Uint8Array.from({ length: 65537 }, (_, i) => i % 256);
+    const result = ab2str(bytes.buffer);
+    expect(result.charCodeAt(0x80)).to.eql(0x80);
+    expect(result).to.eql(
+      Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''),
+    );
+  });
+
   it('should map every byte to the same code unit (latin-1)', () => {
     expect(ab2str(new Uint8Array([0x00, 0x80, 0x9f, 0xff]).buffer)).to.equal(
       '\u0000\u0080\u009f\u00ff',

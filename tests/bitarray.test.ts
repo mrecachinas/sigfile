@@ -12,6 +12,37 @@ describe('BitArray class', () => {
     expect(arr.buffer.byteLength).to.eql(4);
     expect(arr.u8.length).to.eql(4);
   });
+  it('should round up storage without exposing padding as bits', () => {
+    const arr = new BitArray(9);
+    expect(arr.buffer.byteLength).to.eql(2);
+    expect(arr.length).to.eql(9);
+
+    arr[8] = 1;
+    arr[9] = 1;
+    arr.setBit(15, 1);
+    arr.setBit(-1, 1);
+    expect(arr.u8[1]).to.eql(0x80);
+
+    arr.u8[1] = 0xff;
+    expect(arr[8]).to.eql(1);
+    expect(arr[9]).to.be.undefined;
+    expect(arr.getBit(-1)).to.be.undefined;
+    expect(arr.getBit(15)).to.be.undefined;
+    expect(arr.subarray()).to.have.length(9);
+    expect(arr.subarray(8, 16)).to.eql([1]);
+    expect(arr.subarray(9)).to.eql([]);
+  });
+  it('should expose no indexed bits for a zero-length allocation', () => {
+    const arr = new BitArray(0);
+    arr[0] = 1;
+    expect(arr.length).to.eql(0);
+    expect(arr[0]).to.be.undefined;
+    expect(arr.subarray()).to.eql([]);
+  });
+  it('should reject negative and fractional bit counts', () => {
+    expect(() => new BitArray(-1)).to.throw(RangeError);
+    expect(() => new BitArray(1.5)).to.throw(RangeError);
+  });
   it('should return its length', () => {
     const buf = new Uint8Array([15, 15]);
     const arr = new BitArray(buf.buffer);
@@ -59,6 +90,15 @@ describe('BitArray class', () => {
     arr.d = 0;
     expect(arr.d).to.eql(0);
     expect(arr.getBit(0)).to.eql(1);
+  });
+  it('should treat noncanonical index strings as ordinary properties', () => {
+    const arr = new BitArray(2);
+    arr['01'] = 'label';
+    arr['-1'] = 'other label';
+    expect(arr[1]).to.eql(0);
+    expect(arr['01']).to.eql('label');
+    expect(arr['-1']).to.eql('other label');
+    expect(arr.subarray(null, 0)).to.eql([]);
   });
   it('should set a bit value to 0 at a specific bit index using []', () => {
     const buf = new Uint8Array([255, 255]);

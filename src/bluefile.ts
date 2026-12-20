@@ -23,8 +23,15 @@
  * under the License.
  */
 
-import { BaseFileReader } from './basefilereader';
+import {
+  BaseFileReader,
+  type EagerReadOptions,
+  type OnLoadCallback,
+  type ReadOptions,
+} from './basefilereader';
 import BitArray from './bitarray';
+import type { ChunkedDataView } from './chunked-dataview';
+import { type LazyState, readLazyBlue } from './lazyblue';
 import { ab2str, endianness, getInt64, swapBytes } from './util';
 
 export type ExtHeaderType =
@@ -82,6 +89,12 @@ type DataViewParser =
   | DataViewMethod
   | ((dv: DataView, index: number, littleEndian: boolean) => number)
   | null;
+
+export interface LazyReadOptions {
+  lazy: true;
+  /** Aborting rejects the open and any later getDataSlice() calls. */
+  signal?: AbortSignal;
+}
 
 export type ExtHeaderDict = Record<string, string | number>;
 export type ExtHeaderList = Array<{ tag: string; value: string | number }>;
@@ -502,16 +515,20 @@ class BlueHeader {
     let unsafeInt64Count = 0;
     const temp_buf = buf.slice(offset, offset + lbuf);
     const dvhdr = new DataView(temp_buf);
-    while (ii < lbuf) {
+    while (ii < dvhdr.byteLength) {
+      const remaining = dvhdr.byteLength - ii;
+      if (remaining < 8) {
+        throw new Error('Incomplete extended header keyword');
+      }
       idata = ii + 8;
       lkey = dvhdr.getUint32(ii, littleEndian);
-      // A zero or oversized keyword length would loop forever or read past
-      // the extended header; stop at the first corrupt keyword
-      if (lkey <= 0 || lkey > lbuf - ii) {
-        break;
+      lextra = dvhdr.getUint16(ii + 4, littleEndian);
+      ltag = dvhdr.getUint8(ii + 6);
+      // Also rejects zero and oversized lengths, which would loop forever
+      // or read past the extended header
+      if (lkey > remaining || lextra < 8 + ltag || lextra > lkey) {
+        throw new Error('Invalid extended header keyword size');
       }
-      lextra = dvhdr.getInt16(ii + 4, littleEndian);
-      ltag = dvhdr.getInt8(ii + 6);
       format = ab2str(temp_buf.slice(ii + 7, ii + 8));
       ldata = lkey - lextra;
       itag = idata + ldata;
@@ -520,6 +537,9 @@ class BlueHeader {
       if (format === 'A') {
         data = ab2str(temp_buf.slice(idata, idata + ldata));
       } else if (parseFunc) {
+        if (ldata < BlueHeader._BPS[format]!) {
+          throw new Error(`Incomplete keyword data for tag ${tag}`);
+        }
         if (typeof parseFunc === 'string') {
           data = dvhdr[parseFunc](idata, littleEndian);
         } else {
@@ -614,12 +634,16 @@ class BlueHeader {
     if (Array.isArray(buf) && Array.isArray(buf[0])) {
       // Flatten 2-D array into 1-D, without apply or spread, which overflow
       // the stack for large arrays
-      const rows = buf as ReadonlyArray<ArrayLike<number>>;
+      const rows = buf as ReadonlyArray<ArrayLike<number> | number>;
       const flat: number[] = [];
       for (let ii = 0; ii < rows.length; ii++) {
         const row = rows[ii]!;
-        for (let jj = 0; jj < row.length; jj++) {
-          flat.push(row[jj]!);
+        if (Array.isArray(row)) {
+          for (let jj = 0; jj < row.length; jj++) {
+            flat.push(row[jj]);
+          }
+        } else {
+          flat.push(row as number);
         }
       }
       return new TypedArray(flat);
@@ -639,6 +663,27 @@ class BlueHeader {
   }
 }
 
+/** A BlueHeader from a lazy read: it has no dview; fetch data on demand. */
+export interface LazyBlueHeader extends BlueHeader {
+  dview?: undefined;
+  /** @internal */
+  _lazy: LazyState;
+  /** @internal */
+  _chunkedView: ChunkedDataView;
+  /**
+   * Fetch elements [elementStart, elementEnd), clamped to size. An element
+   * is bpe bytes: one atom for type 1000, one frame for type 2000. Resolves
+   * to all scalars of those elements in host byte order; packed-bit (P)
+   * formats resolve to a BitArray.
+   */
+  getDataSlice(
+    elementStart: number,
+    elementEnd: number,
+  ): Promise<BlueTypedArray>;
+  /** Discard cached data. Reads in flight still settle but aren't cached. */
+  clearCache(): void;
+}
+
 /**
  * Reads Bluefiles from local files or URLs into BlueHeaders.
  */
@@ -649,6 +694,95 @@ class BlueFileReader extends BaseFileReader<BlueHeader, BlueHeaderOptions> {
    */
   constructor(options?: BlueHeaderOptions) {
     super(BlueHeader, options);
+  }
+
+  /**
+   * Read a local Bluefile. With `{ lazy: true }`, reads only the header
+   * (and the extended header, wherever it is) and returns a Promise for a
+   * BlueHeader without dview. Fetch data on demand with
+   * `hdr.getDataSlice(elementStart, elementEnd)`, which resolves to the
+   * scalars of those elements in host byte order; an element is `bpe` bytes
+   * (one frame for type 2000). Release cached data with `hdr.clearCache()`.
+   *
+   * @param theFile - the Bluefile
+   * @param onload - callback for eager reads; must be null or undefined for
+   *   lazy reads
+   * @param options.lazy - read data on demand
+   * @param options.signal - cancels lazy reads
+   * @returns a Promise when lazy
+   */
+  read(
+    theFile: File | Blob,
+    onload: OnLoadCallback<BlueHeader>,
+    options?: EagerReadOptions,
+  ): void;
+  read(
+    theFile: File | Blob,
+    onload: null | undefined,
+    options: LazyReadOptions,
+  ): Promise<LazyBlueHeader>;
+  read(
+    theFile: File | Blob,
+    onload: OnLoadCallback<BlueHeader> | null | undefined,
+    options?: ReadOptions,
+  ): Promise<LazyBlueHeader> | undefined {
+    return super.read(
+      theFile,
+      onload as OnLoadCallback<BlueHeader>,
+      options as EagerReadOptions,
+    ) as Promise<LazyBlueHeader> | undefined;
+  }
+
+  /**
+   * Read a Bluefile from a URL. With `{ lazy: true }`, reads only the header
+   * (and the extended header) with HTTP Range requests and returns a
+   * Promise; data is fetched on demand as with {@link BlueFileReader#read}.
+   * The server must answer Range requests with 206 and, cross-origin, expose
+   * Content-Range. Lazy reads use fetch, so they don't support file:// URLs.
+   *
+   * @param href - the URL for the Bluefile
+   * @param onload - callback for eager reads; must be null or undefined for
+   *   lazy reads
+   * @param options.lazy - read data on demand
+   * @param options.signal - cancels lazy reads
+   * @returns the in-flight request, or a Promise when lazy
+   */
+  read_http(
+    href: string,
+    onload: OnLoadCallback<BlueHeader>,
+    options?: EagerReadOptions,
+  ): XMLHttpRequest;
+  read_http(
+    href: string,
+    onload: null | undefined,
+    options: LazyReadOptions,
+  ): Promise<LazyBlueHeader>;
+  read_http(
+    href: string,
+    onload: OnLoadCallback<BlueHeader> | null | undefined,
+    options?: ReadOptions,
+  ): XMLHttpRequest | Promise<LazyBlueHeader> {
+    return super.read_http(
+      href,
+      onload as OnLoadCallback<BlueHeader>,
+      options as EagerReadOptions,
+    ) as XMLHttpRequest | Promise<LazyBlueHeader>;
+  }
+
+  /** @private */
+  _readLazy(
+    source: File | Blob | string,
+    onload: unknown,
+    options: ReadOptions,
+    isHttp: boolean,
+  ): Promise<LazyBlueHeader> {
+    return readLazyBlue(
+      this,
+      source,
+      onload,
+      options as LazyReadOptions,
+      isHttp,
+    );
   }
 }
 
