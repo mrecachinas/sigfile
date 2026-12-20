@@ -150,6 +150,15 @@ describe('ab2str', () => {
     expect(ab2str(str2ab('abcd'))).to.eql('a\u0000b\u0000c\u0000d\u0000');
   });
 
+  it('should map every byte to the matching code unit across a large buffer', () => {
+    const bytes = Uint8Array.from({ length: 65537 }, (_, i) => i % 256);
+    const result = ab2str(bytes.buffer);
+    expect(result.charCodeAt(0x80)).to.eql(0x80);
+    expect(result).to.eql(
+      Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''),
+    );
+  });
+
   it('should convert with apply', () => {
     const buf = new ArrayBuffer(3);
     const arr = new Uint8Array(buf);
