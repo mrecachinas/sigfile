@@ -149,7 +149,8 @@ class MatHeader {
   createdOn!: string;
   subsystemOffset!: string;
   version!: number;
-  versionName!: string;
+  /** Undefined for unrecognized MAT-file versions. */
+  versionName: string | undefined;
   dataType!: number;
   dataTypeName!: string;
   arraySize!: number;
@@ -186,7 +187,7 @@ class MatHeader {
         MatHeader.versionOffsetBegin - 1,
         littleEndianHdr,
       );
-      this.versionName = MatHeader.versionNames[this.version]!;
+      this.versionName = MatHeader.versionNames[this.version];
 
       this.dataType = dvhdr.getUint32(
         MatHeader.firstDataTypeOffsetBegin - 1,
@@ -376,7 +377,8 @@ class MatHeader {
   }
 }
 
-export type MatFileReaderOptions = Record<string, never>;
+/** MatHeader takes no options; any options given are ignored. */
+export type MatFileReaderOptions = object;
 
 class MatFileReader extends BaseFileReader<MatHeader, MatFileReaderOptions> {
   constructor(options?: MatFileReaderOptions) {

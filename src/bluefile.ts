@@ -72,6 +72,16 @@ type DataViewParser =
   | ((dv: DataView, index: number, littleEndian: boolean) => number)
   | null;
 
+/**
+ * Data accepted by `BlueHeader.setData()` and `createArray()`: an
+ * `ArrayBuffer`, a flat array or typed array of samples, or a 2-D array
+ * (an array of arrays or typed arrays, one per frame).
+ */
+export type BlueData =
+  | ArrayBuffer
+  | ArrayLike<number>
+  | ReadonlyArray<ArrayLike<number>>;
+
 export type ExtHeaderDict = Record<string, string | number>;
 export type ExtHeaderList = Array<{ tag: string; value: string | number }>;
 export type ExtHeader = ExtHeaderDict | ExtHeaderList;
@@ -135,7 +145,8 @@ class BlueHeader {
     D: 'getFloat64',
   };
 
-  buf: ArrayBuffer;
+  /** The buffer passed to the constructor; null for an empty header. */
+  buf: ArrayBuffer | null;
   options: BlueHeaderOptions;
   version!: string;
   headrep!: string;
@@ -156,14 +167,16 @@ class BlueHeader {
   ydelta?: number;
   data_start!: number;
   data_size!: number;
-  ext_header!: ExtHeader;
+  /** Undefined when the file has no extended header. */
+  ext_header?: ExtHeader;
   spa!: number;
   bps!: number;
   bpa!: number;
   ape!: number;
   bpe!: number;
   size!: number;
-  dview!: BlueTypedArray;
+  /** Undefined until data is loaded, e.g. after `readheader()`. */
+  dview?: BlueTypedArray;
   file?: File | Blob;
   file_name?: string;
 
@@ -172,7 +185,7 @@ class BlueHeader {
       options = {};
     }
     this.options = Object.assign({ ext_header_type: 'dict' }, options);
-    this.buf = buf!;
+    this.buf = buf;
     if (this.buf != null) {
       this.setHeader();
       const ds = this.data_start;
@@ -182,17 +195,18 @@ class BlueHeader {
   }
 
   setHeader(): void {
-    const dvhdr = new DataView(this.buf);
-    this.version = ab2str(this.buf.slice(0, 4));
-    this.headrep = ab2str(this.buf.slice(4, 8));
-    this.datarep = ab2str(this.buf.slice(8, 12));
+    const buf = this.buf as ArrayBuffer;
+    const dvhdr = new DataView(buf);
+    this.version = ab2str(buf.slice(0, 4));
+    this.headrep = ab2str(buf.slice(4, 8));
+    this.datarep = ab2str(buf.slice(8, 12));
     const littleEndianHdr = this.headrep === 'EEEI';
     this.littleEndianData = this.datarep === 'EEEI';
     this.ext_start = dvhdr.getInt32(24, littleEndianHdr);
     this.ext_size = dvhdr.getInt32(28, littleEndianHdr);
     this.type = dvhdr.getUint32(48, littleEndianHdr);
     this.class = this.type / 1000;
-    this.format = ab2str(this.buf.slice(52, 54));
+    this.format = ab2str(buf.slice(52, 54));
     this.timecode = dvhdr.getFloat64(56, littleEndianHdr);
     if (this.class === 1) {
       this.xstart = dvhdr.getFloat64(0x100, littleEndianHdr);
@@ -213,7 +227,7 @@ class BlueHeader {
     this.data_size = dvhdr.getFloat64(40, littleEndianHdr);
     if (this.ext_size) {
       this.ext_header = this.unpack_keywords(
-        this.buf,
+        buf,
         this.ext_size,
         this.ext_start * 512,
         littleEndianHdr,
@@ -222,9 +236,9 @@ class BlueHeader {
   }
 
   setData(
-    buf: ArrayBuffer | null,
-    offset: number,
-    data_end: number,
+    buf: BlueData | null,
+    offset?: number,
+    data_end?: number,
     littleEndian?: boolean,
   ): void {
     if (littleEndian === undefined) {
@@ -254,13 +268,15 @@ class BlueHeader {
       );
     }
     if (buf) {
-      if (offset && data_end && offset < buf.byteLength) {
+      if (offset && data_end && offset < (buf as ArrayBuffer).byteLength) {
         const length = (data_end - offset) / this.bps;
-        this.dview = this.createArray(buf, offset, length);
-        this.size = this.dview.length / (this.spa * this.ape);
+        const dview = this.createArray(buf, offset, length);
+        this.dview = dview;
+        this.size = dview.length / (this.spa * this.ape);
       } else if (!offset) {
-        this.dview = this.createArray(buf);
-        this.size = this.dview.length / (this.spa * this.ape);
+        const dview = this.createArray(buf);
+        this.dview = dview;
+        this.size = dview.length / (this.spa * this.ape);
       }
     } else {
       this.dview = this.createArray(null, undefined, this.size);
@@ -353,7 +369,7 @@ class BlueHeader {
   }
 
   createArray(
-    buf: ArrayBuffer | null,
+    buf: BlueData | null,
     offset?: number,
     length?: number,
   ): BlueTypedArray {
@@ -366,8 +382,8 @@ class BlueHeader {
     }
     if (length === undefined) {
       length =
-        (buf as ArrayBuffer & { length?: number })?.length ||
-        buf!.byteLength / BlueHeader._BPS[this.format[1]!]!;
+        (buf as { length?: number } | null)?.length ||
+        (buf as ArrayBuffer).byteLength / BlueHeader._BPS[this.format[1]!]!;
     }
     let result: BlueTypedArray;
     if (buf) {
@@ -388,7 +404,7 @@ class BlueHeader {
           ).set(buf[ii], ii * (buf[0] as unknown as ArrayLike<unknown>).length);
         }
       } else {
-        result = new TypedArray!(buf, offset, length);
+        result = new TypedArray!(buf as ArrayBuffer, offset, length);
       }
     } else {
       result = new TypedArray!(length as unknown as ArrayBuffer);

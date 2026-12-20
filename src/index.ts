@@ -23,8 +23,11 @@
  * under the License.
  */
 
-import { version } from '../package.json';
 import * as bluefile from './bluefile';
 import * as matfile from './matfile';
+
+// Replaced with the package version at build time (see rollup.config.mjs).
+declare const __SIGFILE_VERSION__: string;
+const version: string = __SIGFILE_VERSION__;
 
 export { bluefile, matfile, version };

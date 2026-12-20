@@ -5,11 +5,11 @@
     "moduleResolution": "bundler",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "strict": true,
+    "useDefineForClassFields": false,
     "noUncheckedIndexedAccess": true,
     "esModuleInterop": true,
     "outDir": "./dist",
     "sourceMap": true,
-    "resolveJsonModule": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },

@@ -6,23 +6,50 @@
   "homepage": "https://lgsinnovations.github.io/sigfile",
   "main": "dist/sigfile.js",
   "module": "dist/sigfile.mjs",
-  "types": "types/index.d.ts",
+  "types": "types/sigfile.d.ts",
+  "typesVersions": {
+    "*": {
+      "bluefile": [
+        "./types/bluefile.d.ts"
+      ],
+      "matfile": [
+        "./types/matfile.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
-      "types": "./types/index.d.ts",
-      "import": "./dist/sigfile.mjs",
-      "require": "./dist/sigfile.js"
+      "import": {
+        "types": "./types/sigfile.d.mts",
+        "default": "./dist/sigfile.mjs"
+      },
+      "require": {
+        "types": "./types/sigfile.d.ts",
+        "default": "./dist/sigfile.cjs"
+      }
     },
     "./bluefile": {
-      "types": "./types/bluefile.d.ts",
-      "import": "./dist/bluefile.mjs",
-      "require": "./dist/bluefile.js"
+      "import": {
+        "types": "./types/bluefile.d.mts",
+        "default": "./dist/bluefile.mjs"
+      },
+      "require": {
+        "types": "./types/bluefile.d.ts",
+        "default": "./dist/bluefile.cjs"
+      }
     },
     "./matfile": {
-      "types": "./types/matfile.d.ts",
-      "import": "./dist/matfile.mjs",
-      "require": "./dist/matfile.js"
-    }
+      "import": {
+        "types": "./types/matfile.d.mts",
+        "default": "./dist/matfile.mjs"
+      },
+      "require": {
+        "types": "./types/matfile.d.ts",
+        "default": "./dist/matfile.cjs"
+      }
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
   },
   "engines": {
     "node": ">=18"
@@ -60,25 +87,38 @@
     "file-parser"
   ],
   "scripts": {
-    "build:prod": "npm run clean && npm run lint && NODE_ENV=production node esbuild.config.mjs && npx tsgo -p tsconfig.build.json",
-    "build:dev": "npm run clean && npm run lint && node esbuild.config.mjs && npx tsgo -p tsconfig.build.json",
+    "build:prod": "npm run clean && rollup -c --environment NODE_ENV:production && npm run build:types",
+    "build:dev": "npm run clean && rollup -c && npm run build:types",
+    "build:types": "tsgo -p tsconfig.build.json && node scripts/write-type-entries.mjs",
+    "check:dist": "node scripts/check-dist.mjs",
     "clean": "rm -rf ./dist ./types",
-    "format": "npx biome format --write .",
-    "format:check": "npx biome format .",
-    "generate-docs": "rm -rf ./doc/; npx jsdoc --configure .jsdoc.json --verbose",
-    "lint": "npx biome check --fix .",
-    "lint:check": "npx biome check .",
-    "typecheck": "npx tsgo -p tsconfig.build.json --noEmit",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "generate-docs": "rm -rf ./doc/; jsdoc --configure .jsdoc.json --verbose",
+    "lint": "biome check --fix .",
+    "lint:check": "biome check .",
+    "prepack": "npm run build:prod && npm run check:dist",
+    "typecheck": "tsgo -p tsconfig.build.json --noEmit",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "test:package": "node scripts/test-package.mjs"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.6",
+    "@babel/core": "^7.29.21",
+    "@babel/preset-env": "^7.29.20",
+    "@babel/preset-typescript": "^7.29.17",
     "@biomejs/biome": "^2.4.8",
+    "@rollup/plugin-babel": "^6.1.0",
+    "@rollup/plugin-node-resolve": "^16.1.0",
+    "@rollup/plugin-replace": "^6.1.0",
+    "@rollup/plugin-terser": "^1.1.0",
     "@typescript/native-preview": "^7.0.0-dev.20260320.1",
     "@vitest/coverage-v8": "^3.0.0",
-    "esbuild": "^0.27.3",
+    "acorn": "^8.19.2",
     "jsdoc": "^3.6.4",
     "minami": "^1.2.3",
+    "rollup": "^4.71.1",
     "typescript": "^5.9.3",
     "vitest": "^3.0.0"
   }
