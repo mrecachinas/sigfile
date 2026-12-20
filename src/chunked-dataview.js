@@ -1,9 +1,12 @@
+const MAX_CACHED_CHUNKS = 16;
+
 /**
  * ChunkedDataView provides lazy, range-based access to large file data
  * without loading the entire file into memory.
  *
  * Instead of holding all data in a single ArrayBuffer, it uses a
- * fetcher function to load data on demand in chunks.
+ * fetcher function to load data on demand and retains up to 16 chunks
+ * (1 MiB at the default chunk size) in least-recently-used order.
  */
 class ChunkedDataView {
   /**
@@ -20,6 +23,8 @@ class ChunkedDataView {
     this.chunkSize = chunkSize;
     /** @type {Map<number, ArrayBuffer>} */
     this._cache = new Map();
+    /** @type {Map<number, { byteStart: number, buffer: Promise<ArrayBuffer> }>} */
+    this._inFlight = new Map();
   }
 
   /**
@@ -43,29 +48,32 @@ class ChunkedDataView {
       return new ArrayBuffer(0);
     }
 
-    const startChunk = Math.floor(byteStart / this.chunkSize);
     const endChunk = Math.floor((byteEnd - 1) / this.chunkSize);
-
-    // Fast path: single chunk
-    if (startChunk === endChunk) {
-      const chunk = await this._getChunk(startChunk);
-      const offsetInChunk = byteStart - startChunk * this.chunkSize;
-      const length = byteEnd - byteStart;
-      return chunk.slice(offsetInChunk, offsetInChunk + length);
-    }
-
-    // Multi-chunk: fetch all needed chunks and assemble
     const result = new Uint8Array(byteEnd - byteStart);
-    let destOffset = 0;
 
-    for (let ci = startChunk; ci <= endChunk; ci++) {
-      const chunk = await this._getChunk(ci);
-      const chunkStart = ci * this.chunkSize;
-      const srcStart = Math.max(byteStart, chunkStart) - chunkStart;
-      const srcEnd = Math.min(byteEnd, chunkStart + this.chunkSize) - chunkStart;
-      const src = new Uint8Array(chunk, srcStart, srcEnd - srcStart);
-      result.set(src, destOffset);
-      destOffset += src.length;
+    for (let offset = byteStart; offset < byteEnd; ) {
+      const chunkIndex = Math.floor(offset / this.chunkSize);
+      let start = chunkIndex * this.chunkSize;
+      let buffer = this._cache.get(chunkIndex);
+      if (buffer) {
+        this._cache.delete(chunkIndex);
+        this._cache.set(chunkIndex, buffer);
+      } else {
+        const read =
+          this._inFlight.get(chunkIndex) ??
+          this._fetchChunks(chunkIndex, endChunk);
+        start = read.byteStart;
+        buffer = await read.buffer;
+      }
+      const length = Math.min(
+        byteEnd - offset,
+        buffer.byteLength - (offset - start),
+      );
+      result.set(
+        new Uint8Array(buffer, offset - start, length),
+        offset - byteStart,
+      );
+      offset += length;
     }
 
     return result.buffer;
@@ -89,10 +97,12 @@ class ChunkedDataView {
   }
 
   /**
-   * Clear the chunk cache to free memory.
+   * Clear cached chunks and prevent outstanding fetches from refilling them.
+   * Outstanding fetches still finish.
    */
   clearCache() {
     this._cache.clear();
+    this._inFlight.clear();
   }
 
   /**
@@ -105,19 +115,52 @@ class ChunkedDataView {
 
   /**
    * @private
-   * @param {number} chunkIndex
-   * @returns {Promise<ArrayBuffer>}
+   * @param {number} firstChunk
+   * @param {number} endChunk
+   * @returns {{ byteStart: number, buffer: Promise<ArrayBuffer> }}
    */
-  async _getChunk(chunkIndex) {
-    if (this._cache.has(chunkIndex)) {
-      return this._cache.get(chunkIndex);
+  _fetchChunks(firstChunk, endChunk) {
+    const limit = Math.min(endChunk + 1, firstChunk + MAX_CACHED_CHUNKS);
+    let nextChunk = firstChunk + 1;
+    while (
+      nextChunk < limit &&
+      !this._cache.has(nextChunk) &&
+      !this._inFlight.has(nextChunk)
+    ) {
+      nextChunk++;
     }
 
-    const byteStart = chunkIndex * this.chunkSize;
-    const byteEnd = Math.min(byteStart + this.chunkSize, this.totalByteLength);
-    const chunk = await this.fetcher(byteStart, byteEnd);
-    this._cache.set(chunkIndex, chunk);
-    return chunk;
+    const byteStart = firstChunk * this.chunkSize;
+    const byteEnd = Math.min(nextChunk * this.chunkSize, this.totalByteLength);
+    const read = {
+      byteStart,
+      buffer: Promise.resolve()
+        .then(() => this.fetcher(byteStart, byteEnd))
+        .then((buffer) => {
+          if (buffer.byteLength !== byteEnd - byteStart) {
+            throw new RangeError('Fetcher returned an incorrect byte length');
+          }
+          for (let i = firstChunk; i < nextChunk; i++) {
+            if (this._inFlight.get(i) !== read) continue;
+            const offset = (i - firstChunk) * this.chunkSize;
+            // Copy each chunk so eviction can release its bytes independently.
+            this._cache.set(i, buffer.slice(offset, offset + this.chunkSize));
+            if (this._cache.size > MAX_CACHED_CHUNKS) {
+              this._cache.delete(this._cache.keys().next().value);
+            }
+          }
+          return buffer;
+        })
+        .finally(() => {
+          for (let i = firstChunk; i < nextChunk; i++) {
+            if (this._inFlight.get(i) === read) this._inFlight.delete(i);
+          }
+        }),
+    };
+    for (let i = firstChunk; i < nextChunk; i++) {
+      this._inFlight.set(i, read);
+    }
+    return read;
   }
 }
 

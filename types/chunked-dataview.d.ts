@@ -6,6 +6,7 @@ export declare class ChunkedDataView {
   });
 
   readonly byteLength: number;
+  /** Number of retained chunks (at most 16). */
   readonly cachedChunks: number;
 
   getRange(byteStart: number, byteEnd: number): Promise<ArrayBuffer>;
@@ -14,5 +15,6 @@ export declare class ChunkedDataView {
     elementStart: number,
     elementEnd: number,
   ): Promise<T>;
+  /** Discard cached chunks without cancelling outstanding fetches or retaining their results. */
   clearCache(): void;
 }

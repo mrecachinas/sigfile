@@ -76,6 +76,118 @@ describe('ChunkedDataView', () => {
     expect(cdv.cachedChunks).to.equal(1);
   });
 
+  it('bounds retained bytes and evicts the least recently used chunk', async () => {
+    const calls = [];
+    const source = createTestBuffer(515);
+    const cdv = new ChunkedDataView({
+      fetcher: (start, end) => {
+        calls.push([start, end]);
+        return bufferFetcher(source)(start, end);
+      },
+      totalByteLength: source.byteLength,
+      chunkSize: 16,
+    });
+
+    expect(await cdv.getRange(0, 512)).to.deep.equal(source.slice(0, 512));
+    expect(calls).to.deep.equal([
+      [0, 256],
+      [256, 512],
+    ]);
+    expect(cdv.cachedChunks).to.equal(16);
+    expect(
+      [...cdv._cache.values()].reduce(
+        (bytes, chunk) => bytes + chunk.byteLength,
+        0,
+      ),
+    ).to.equal(256);
+
+    await cdv.getRange(256, 257); // Refresh the oldest retained chunk.
+    expect(await cdv.getRange(512, 515)).to.deep.equal(source.slice(512));
+    await cdv.getRange(256, 257);
+    await cdv.getRange(272, 273); // Evicted instead of the refreshed chunk.
+    expect(calls.slice(2)).to.deep.equal([
+      [512, 515],
+      [272, 288],
+    ]);
+    expect(cdv.cachedChunks).to.equal(16);
+  });
+
+  it('coalesces consecutive misses without refetching a cached chunk between them', async () => {
+    const calls = [];
+    const source = createTestBuffer(80);
+    const cdv = new ChunkedDataView({
+      fetcher: (start, end) => {
+        calls.push([start, end]);
+        return bufferFetcher(source)(start, end);
+      },
+      totalByteLength: source.byteLength,
+      chunkSize: 16,
+    });
+
+    await cdv.getRange(32, 48);
+    expect(await cdv.getRange(4, 77)).to.deep.equal(source.slice(4, 77));
+    expect(calls).to.deep.equal([
+      [32, 48],
+      [0, 32],
+      [48, 80],
+    ]);
+  });
+
+  it('shares overlapping reads in flight and retries a failed batch', async () => {
+    const calls = [];
+    const source = createTestBuffer(64);
+    const error = new Error('Read failed');
+    const cdv = new ChunkedDataView({
+      fetcher: (start, end) => {
+        calls.push([start, end]);
+        return calls.length === 1
+          ? Promise.reject(error)
+          : bufferFetcher(source)(start, end);
+      },
+      totalByteLength: source.byteLength,
+      chunkSize: 16,
+    });
+
+    const readBoth = () => [cdv.getRange(2, 43), cdv.getRange(17, 54)];
+    const failures = await Promise.allSettled(readBoth());
+    expect(failures).to.deep.equal([
+      { status: 'rejected', reason: error },
+      { status: 'rejected', reason: error },
+    ]);
+    expect(calls).to.deep.equal([[0, 48]]);
+    expect(cdv.cachedChunks).to.equal(0);
+
+    expect(await Promise.all(readBoth())).to.deep.equal([
+      source.slice(2, 43),
+      source.slice(17, 54),
+    ]);
+    expect(calls).to.deep.equal([
+      [0, 48],
+      [0, 48],
+      [48, 64],
+    ]);
+  });
+
+  it('does not repopulate the cache from a read that was pending when cleared', async () => {
+    let completeRead;
+    const cdv = new ChunkedDataView({
+      fetcher: () =>
+        new Promise((resolve) => {
+          completeRead = resolve;
+        }),
+      totalByteLength: 16,
+      chunkSize: 16,
+    });
+
+    const pending = cdv.getRange(0, 16);
+    await Promise.resolve();
+    cdv.clearCache();
+    const source = createTestBuffer(16);
+    completeRead(source);
+    expect(await pending).to.deep.equal(source);
+    expect(cdv.cachedChunks).to.equal(0);
+  });
+
   it('should clear cache', async () => {
     const source = createTestBuffer(256);
     const cdv = new ChunkedDataView({
