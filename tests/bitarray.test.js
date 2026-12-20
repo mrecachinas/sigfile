@@ -20,13 +20,13 @@ describe('BitArray class', () => {
     arr[8] = 1;
     arr[9] = 1;
     arr.setBit(15, 1);
-    arr[-1] = 1;
+    arr.setBit(-1, 1);
     expect(arr.u8[1]).to.eql(0x80);
 
     arr.u8[1] = 0xff;
     expect(arr[8]).to.eql(1);
     expect(arr[9]).to.be.undefined;
-    expect(arr[-1]).to.be.undefined;
+    expect(arr.getBit(-1)).to.be.undefined;
     expect(arr.getBit(15)).to.be.undefined;
     expect(arr.subarray()).to.have.length(9);
     expect(arr.subarray(8, 16)).to.eql([1]);
@@ -85,6 +85,15 @@ describe('BitArray class', () => {
     const arr = new BitArray(buf.buffer);
     arr['d'] = 0;
     expect(arr['d']).to.eql(0);
+  });
+  it('should treat noncanonical index strings as ordinary properties', () => {
+    const arr = new BitArray(2);
+    arr['01'] = 'label';
+    arr['-1'] = 'other label';
+    expect(arr[1]).to.eql(0);
+    expect(arr['01']).to.eql('label');
+    expect(arr['-1']).to.eql('other label');
+    expect(arr.subarray(null, 0)).to.eql([]);
   });
   it('should set a bit value to 0 at a specific bit index using []', () => {
     const buf = new Uint8Array([255, 255]);

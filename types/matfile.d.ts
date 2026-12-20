@@ -1,4 +1,4 @@
-import { BaseFileReader } from './basefilereader';
+import { BaseFileReader } from "./basefilereader";
 
 type TypedArray =
   | Int8Array
@@ -8,6 +8,11 @@ type TypedArray =
   | Int32Array
   | Uint32Array
   | Float64Array;
+
+export interface MatHeaderOptions {
+  /** Parse only the header; size is set but dview isn't. Used by readheader(). */
+  header_only?: boolean;
+}
 
 export declare class MatHeader {
   buf: ArrayBuffer;
@@ -25,9 +30,12 @@ export declare class MatHeader {
   dataType: number;
   dataTypeName: string;
   arraySize: number;
-  dview: TypedArray;
+  /** Number of data values, also set by readheader(). */
+  size: number;
+  /** Undefined after readheader(), which doesn't load the data. */
+  dview?: TypedArray;
 
-  constructor(buf: ArrayBuffer | null);
+  constructor(buf: ArrayBuffer | null, options?: MatHeaderOptions);
 
   createArray(
     buf: ArrayBuffer | null,

@@ -175,9 +175,6 @@ class BlueHeader {
    *       key value pairs.  The extended header keywords
    *       will be accessible on the hdr.ext_header property
    *       after the file has been read.
-   * @param {boolean} [options.header_only=false] - buf holds only the header:
-   *       set size but not dview, and leave an extended header outside buf
-   *       for {@link BlueHeader#pendingExtHeaderRange}
    *
    * See http://nextmidas.techma.com/nm/nxm/sys/docs/MidasBlueFileFormat.pdf for
    * more details on header properties.
@@ -216,7 +213,7 @@ class BlueHeader {
     if (options === undefined) {
       options = {};
     }
-    const { header_only: headerOnly, ...headerOptions } = options || {};
+    const { header_only: headerOnly, ...headerOptions } = options;
     this.options = Object.assign({ ext_header_type: 'dict' }, headerOptions);
     this.buf = buf;
     if (this.buf != null) {
@@ -230,6 +227,11 @@ class BlueHeader {
         this._setGeometry();
         this.size = this.data_size / this.bpe;
       } else {
+        if (de > this.buf.byteLength) {
+          throw new Error(
+            `Truncated Bluefile: data ends at byte ${de} but the file has ${this.buf.byteLength} bytes`,
+          );
+        }
         // Parse the data
         this.setData(this.buf, ds, de, this.littleEndianData);
       }
@@ -317,14 +319,18 @@ class BlueHeader {
     this._extHeaderPending = false;
     if (this.ext_size) {
       const extEnd = this.ext_start * 512 + this.ext_size;
-      if (headerOnly && extEnd > this.buf.byteLength) {
-        this._extHeaderPending = true;
-      } else {
+      if (extEnd <= this.buf.byteLength) {
         this.ext_header = this.unpack_keywords(
           this.buf,
           this.ext_size,
           this.ext_start * 512,
           littleEndianHdr,
+        );
+      } else if (headerOnly) {
+        this._extHeaderPending = true;
+      } else {
+        throw new Error(
+          `Truncated Bluefile: extended header ends at byte ${extEnd} but the file has ${this.buf.byteLength} bytes`,
         );
       }
     }

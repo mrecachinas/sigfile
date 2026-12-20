@@ -1,13 +1,13 @@
-import BitArray from './bitarray';
-import { BaseFileReader } from './basefilereader';
-import { ChunkedDataView } from './chunked-dataview';
+import BitArray from "./bitarray";
+import { BaseFileReader } from "./basefilereader";
+import { ChunkedDataView } from "./chunked-dataview";
 
 export interface BlueHeaderOptions {
-  ext_header_type?: 'dict' | 'json' | 'list';
+  ext_header_type?: "dict" | "json" | "list";
 }
 
 export interface BlueHeaderConstructorOptions extends BlueHeaderOptions {
-  /** Parse only the header; size is set but dview isn't. Used by lazy reads. */
+  /** Parse only the header; size is set but dview isn't. Used by readheader(). */
   header_only?: boolean;
 }
 
@@ -18,6 +18,12 @@ type TypedArray =
   | Int32Array
   | Float32Array
   | Float64Array;
+
+export type BlueHeaderData =
+  | ArrayBuffer
+  | ArrayLike<number>
+  | ArrayLike<number>[]
+  | TypedArray[];
 
 export declare class BlueHeader {
   buf: ArrayBuffer;
@@ -57,21 +63,26 @@ export declare class BlueHeader {
   constructor(buf: ArrayBuffer | null, options?: BlueHeaderConstructorOptions);
 
   setHeader(): void;
+  /**
+   * Set dview from in-memory data: an ArrayBuffer, a typed array, an array
+   * of numbers, or a 2-D array of numbers or typed arrays. An ArrayBuffer
+   * can be limited to the byte range [offset, data_end).
+   */
   setData(
-    buf: ArrayBuffer | null,
-    offset: number,
-    data_end: number,
+    buf: BlueHeaderData | null,
+    offset?: number,
+    data_end?: number,
     littleEndian?: boolean,
   ): void;
   /**
    * Byte range [start, end) of an extended header that a header-only parse
-   * couldn't reach, or null.
+   * couldn't reach, or null. readheader() reads and unpacks it for you.
    */
   pendingExtHeaderRange(): [number, number] | null;
   /** Unpack extended header bytes read from pendingExtHeaderRange(). */
   setExtHeader(extBuf: ArrayBuffer): void;
   createArray(
-    buf: ArrayBuffer | null,
+    buf: BlueHeaderData | null,
     offset?: number,
     length?: number,
   ): TypedArray | BitArray;

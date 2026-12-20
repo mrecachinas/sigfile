@@ -3,8 +3,6 @@
  * for a binary array.
  */
 class BitArray {
-  #bitLength;
-
   /**
    * Constructor for `BitArray`
    *
@@ -30,22 +28,23 @@ class BitArray {
           'BitArray length must be a non-negative safe integer',
         );
       }
-      this.#bitLength = buf;
       this.buffer = new ArrayBuffer(Math.ceil(buf / 8));
       this.u8 = new Uint8Array(this.buffer);
+      this._length = buf;
     } else {
       this.buffer = buf;
       this.u8 = new Uint8Array(buf);
+      this._length = this.u8.byteLength * 8;
     }
     return new Proxy(this, {
       get(obj, prop) {
-        if (typeof prop === 'string' && /^-?\d+$/.test(prop)) {
+        if (BitArray._isIndex(prop)) {
           return obj.getBit(Number(prop));
         }
         return Reflect.get(obj, prop);
       },
       set(obj, prop, value) {
-        if (typeof prop === 'string' && /^-?\d+$/.test(prop)) {
+        if (BitArray._isIndex(prop)) {
           obj.setBit(Number(prop), value);
           return true;
         }
@@ -53,6 +52,10 @@ class BitArray {
         return true;
       },
     });
+  }
+
+  static _isIndex(prop) {
+    return typeof prop === 'string' && /^(0|[1-9]\d*)$/.test(prop);
   }
 
   /**
@@ -105,7 +108,7 @@ class BitArray {
    * @returns {number} The size of `BitArray` in number of bits
    */
   get length() {
-    return this.#bitLength ?? this.u8.byteLength * 8;
+    return this._length;
   }
 
   /**

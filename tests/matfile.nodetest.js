@@ -46,6 +46,9 @@ describe('MatHeader', () => {
     bytes.set([23, 42], 180);
 
     expect(new MatHeader(buf).dview).to.eql(new Uint8Array([23, 42]));
+    const header = new MatHeader(buf, { header_only: true });
+    expect(header.size).to.equal(2);
+    expect(header.dview).to.be.undefined;
   });
 
   it('should read a signed 64-bit scalar with an unsigned low word', () => {

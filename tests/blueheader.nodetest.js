@@ -42,10 +42,15 @@ describe('BlueHeader', () => {
   });
   it('should read a header without the extended keywords or sample payload', async () => {
     const buf = await readArrayBuffer('penny.prm');
-    const hdr = new BlueHeader(buf.slice(0, 512));
+    const hdr = new BlueHeader(buf.slice(0, 512), { header_only: true });
     expect(hdr.ext_size).to.equal(320);
     expect(hdr.size).to.equal(128);
     expect(hdr.dview).to.be.undefined;
+    const range = hdr.pendingExtHeaderRange();
+    expect(range).to.eql([131584, 131904]);
+    hdr.setExtHeader(buf.slice(...range));
+    expect(hdr.ext_header).to.eql(new BlueHeader(buf).ext_header);
+    expect(hdr.pendingExtHeaderRange()).to.be.null;
   });
   it('should flatten rows from a single-argument setData call', () => {
     const hdr = new BlueHeader(null);
