@@ -222,11 +222,15 @@ class MatHeader {
    * Create matfile header and attach data buffer
    * @memberOf MatHeader
    * @param {array} buf - Data bffer
+   * @param {object} [options]
+   * @param {boolean} [options.header_only=false] - Whether buf holds only the
+   *       start of the file; if so, size is set but dview is not
    */
-  constructor(buf) {
+  constructor(buf, options) {
     this.file = null;
     this.file_name = null;
     this.buf = buf;
+    this._headerOnly = Boolean(options && options.header_only);
     if (this.buf != null) {
       const dvhdr = new DataView(this.buf);
       this.headerStr = ab2str(
@@ -469,13 +473,19 @@ class MatHeader {
 
     currIndex += 4;
 
+    this.size = arrayValSize / typeSize;
+    if (this._headerOnly) {
+      return;
+    }
+    const dataEnd = currIndex - 1 + arrayValSize;
+    if (dataEnd > buf.byteLength) {
+      throw new Error(
+        `Truncated MAT-file: data ends at byte ${dataEnd} but the file has ${buf.byteLength} bytes`,
+      );
+    }
+
     // Get JS array from MATLAB array
-    this.dview = this.createArray(
-      buf,
-      currIndex - 1,
-      arrayValSize / typeSize,
-      typeName,
-    );
+    this.dview = this.createArray(buf, currIndex - 1, this.size, typeName);
   }
 }
 

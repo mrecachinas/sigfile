@@ -65,7 +65,10 @@ const xhr = reader.read_http('https://example.com/data.tmp', (header, err) => {
 
 `read(file, onload)` and `readheader(file, onload)` work the same way for
 local `File` or `Blob` objects. `readheader` loads only the first 512 bytes,
-so `header.size` is set but `header.dview` is undefined.
+so `header.size` is set but `header.dview` is undefined. If a Bluefile's
+extended header is stored after the data, `readheader` also reads just those
+bytes, so `header.ext_header` is still set. A full read of a truncated file
+calls `onload(null, err)` instead of returning a header without data.
 
 The readers use `XMLHttpRequest` and `FileReader`, so they work in browsers,
 Electron, and jsdom. `read_http` also loads `file://` URLs where the

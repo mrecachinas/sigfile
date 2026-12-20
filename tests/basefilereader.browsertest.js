@@ -38,6 +38,92 @@ describe('BaseFileReader._read via BlueFileReader', () => {
     expect(hdr.dview).to.be.undefined;
   });
 
+  const readWith = (reader, method, file) =>
+    new Promise((resolve) => {
+      reader[method](file, (...args) => resolve(args));
+    });
+
+  it.each(['penny.prm', 'keyword_test_file.tmp', 'lots_of_keywords.tmp'])(
+    'should read only the header and extended header from %s',
+    async (name) => {
+      const file = await readFile(name);
+      const [full] = await readWith(new BlueFileReader(), 'read', file);
+      const [hdr, err] = await readWith(
+        new BlueFileReader(),
+        'readheader',
+        file,
+      );
+
+      expect(err).to.be.undefined;
+      expect(hdr.dview).to.be.undefined;
+      expect(hdr.size).to.equal(full.size);
+      expect(hdr.ext_header).to.not.be.undefined;
+      expect(hdr.ext_header).to.deep.equal(full.ext_header);
+      expect(hdr.pendingExtHeaderRange()).to.be.null;
+      expect(hdr.options).to.deep.equal(full.options);
+    },
+  );
+
+  it('should not read the data when the extended header follows it', async () => {
+    const file = await readFile('penny.prm');
+    const sliced = [];
+    const slice = file.slice.bind(file);
+    file.slice = (start, end) => {
+      sliced.push([start, end]);
+      return slice(start, end);
+    };
+    const [hdr] = await readWith(new BlueFileReader(), 'readheader', file);
+
+    const extStart = hdr.ext_start * 512;
+    expect(sliced).to.deep.equal([
+      [0, 512],
+      [extStart, extStart + hdr.ext_size],
+    ]);
+  });
+
+  it('should read only the header from a MAT-file', async () => {
+    const file = await readFile('sin.mat');
+    const [full] = await readWith(new MatFileReader(), 'read', file);
+    const [hdr, err] = await readWith(new MatFileReader(), 'readheader', file);
+
+    expect(err).to.be.undefined;
+    expect(hdr.dview).to.be.undefined;
+    expect(hdr.size).to.equal(full.dview.length);
+    expect(full.size).to.equal(full.dview.length);
+  });
+
+  it('should pass an error to onload for a truncated Bluefile', async () => {
+    const buf = await readArrayBuffer('sin.tmp');
+    const file = new File([buf.slice(0, 1024)], 'sin.tmp');
+    const [hdr, err] = await readWith(new BlueFileReader(), 'read', file);
+
+    expect(hdr).to.be.null;
+    expect(err).to.be.instanceOf(Error);
+    expect(err.message).to.contain('Truncated Bluefile');
+  });
+
+  it('should pass an error to onload for a truncated extended header', async () => {
+    const buf = await readArrayBuffer('penny.prm');
+    // penny.prm's extended header is bytes [131584, 131904); cut inside it
+    const file = new File([buf.slice(0, 131584 + 100)], 'penny.prm');
+    const [full, fullErr] = await readWith(new BlueFileReader(), 'read', file);
+    const [hdr, err] = await readWith(new BlueFileReader(), 'readheader', file);
+
+    expect(full).to.be.null;
+    expect(fullErr.message).to.contain('Truncated Bluefile');
+    expect(hdr).to.be.null;
+    expect(err.message).to.contain('Truncated Bluefile');
+  });
+
+  it('should pass an error to onload for a truncated MAT-file', async () => {
+    const buf = await readArrayBuffer('sin.mat');
+    const file = new File([buf.slice(0, 1024)], 'sin.mat');
+    const [hdr, err] = await readWith(new MatFileReader(), 'read', file);
+
+    expect(hdr).to.be.null;
+    expect(err.message).to.contain('Truncated MAT-file');
+  });
+
   it('should pass parse errors to onload', async () => {
     const blob = new Blob([new Uint8Array(10)]);
     const [hdr, err] = await new Promise((resolve) => {

@@ -54,13 +54,62 @@ class BaseFileReader {
    * @param {boolean} justHeader - Whether or not to only read the header
    */
   _read(theFile, onload, justHeader) {
-    const blob = justHeader ? theFile.slice(0, 512) : theFile;
+    const props = { file: theFile, file_name: theFile.name };
+    if (!justHeader) {
+      this._readBlob(theFile, onload, (buf) => {
+        this._parse(buf, onload, props);
+      });
+      return;
+    }
+    this._readBlob(theFile.slice(0, 512), onload, (buf) => {
+      let hdr;
+      let extRange;
+      try {
+        hdr = new this.header_class(
+          buf,
+          Object.assign({}, this.options, { header_only: true }),
+        );
+        extRange = hdr.pendingExtHeaderRange && hdr.pendingExtHeaderRange();
+      } catch (err) {
+        onload(null, err);
+        return;
+      }
+      Object.assign(hdr, props);
+      if (!extRange) {
+        onload(hdr);
+        return;
+      }
+      // The extended header lies outside the first 512 bytes; read just it
+      this._readBlob(
+        theFile.slice(extRange[0], extRange[1]),
+        onload,
+        (extBuf) => {
+          try {
+            hdr.setExtHeader(extBuf);
+          } catch (err) {
+            onload(null, err);
+            return;
+          }
+          onload(hdr);
+        },
+      );
+    });
+  }
+
+  /**
+   * Internal method that reads a Blob into an ArrayBuffer with FileReader.
+   * Read errors go to onload; success goes to next.
+   *
+   * @private
+   * @memberof BaseFileReader
+   * @param {Blob} blob - the bytes to read
+   * @param {onload} onload - callback that receives read errors
+   * @param {function(ArrayBuffer)} next - called with the bytes on success
+   */
+  _readBlob(blob, onload, next) {
     const reader = new FileReader();
     reader.onload = () => {
-      this._parse(reader.result, onload, {
-        file: theFile,
-        file_name: theFile.name,
-      });
+      next(reader.result);
     };
     reader.onerror = () => {
       onload(null, reader.error);
@@ -69,7 +118,9 @@ class BaseFileReader {
   }
 
   /**
-   * Read only the header from a local {Blue,Mat}file.
+   * Read only the header from a local {Blue,Mat}file. The header reports
+   * size but has no dview. A Bluefile extended header stored after the
+   * data is read separately, without reading the data.
    *
    * @memberof BaseFileReader
    * @param {File} theFile - a File object for the Bluefile or Matfile
