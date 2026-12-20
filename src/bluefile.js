@@ -24,6 +24,7 @@
  */
 import BitArray from './bitarray';
 import { BaseFileReader } from './basefilereader';
+import { readLazyBlue } from './lazyblue';
 import { endianness, ab2str, getInt64 } from './util';
 
 /**
@@ -174,6 +175,9 @@ class BlueHeader {
    *       key value pairs.  The extended header keywords
    *       will be accessible on the hdr.ext_header property
    *       after the file has been read.
+   * @param {boolean} [options.header_only=false] - buf holds only the header:
+   *       set size but not dview, and leave an extended header outside buf
+   *       for {@link BlueHeader#pendingExtHeaderRange}
    *
    * See http://nextmidas.techma.com/nm/nxm/sys/docs/MidasBlueFileFormat.pdf for
    * more details on header properties.
@@ -212,17 +216,62 @@ class BlueHeader {
     if (options === undefined) {
       options = {};
     }
-    this.options = Object.assign({ ext_header_type: 'dict' }, options);
+    const { header_only: headerOnly, ...headerOptions } = options || {};
+    this.options = Object.assign({ ext_header_type: 'dict' }, headerOptions);
     this.buf = buf;
     if (this.buf != null) {
       // Parse the header and keywords
-      this.setHeader();
+      this.setHeader(headerOnly);
       const ds = this.data_start;
       const de = this.data_start + this.data_size;
 
-      // Parse the data
-      this.setData(this.buf, ds, de, this.littleEndianData);
+      if (headerOnly) {
+        // The data isn't in buf, so derive size from the header
+        this._setGeometry();
+        this.size = this.data_size / this.bpe;
+      } else {
+        // Parse the data
+        this.setData(this.buf, ds, de, this.littleEndianData);
+      }
     }
+  }
+
+  /**
+   * Byte range of the extended header that still needs to be read, or null
+   * if it was already parsed or the file has none. Only set after a
+   * header-only parse whose buffer ends before the extended header.
+   *
+   * @memberOf BlueHeader
+   * @returns {?Array<number>} [start, end) byte offsets in the file
+   */
+  pendingExtHeaderRange() {
+    if (!this._extHeaderPending) {
+      return null;
+    }
+    const start = this.ext_start * 512;
+    return [start, start + this.ext_size];
+  }
+
+  /**
+   * Unpack extended header keywords read separately from the file, as
+   * returned by pendingExtHeaderRange().
+   *
+   * @memberOf BlueHeader
+   * @param {ArrayBuffer} extBuf - the bytes of the extended header
+   */
+  setExtHeader(extBuf) {
+    if (extBuf.byteLength < this.ext_size) {
+      throw new Error(
+        `Truncated Bluefile: extended header needs ${this.ext_size} bytes but only ${extBuf.byteLength} were read`,
+      );
+    }
+    this.ext_header = this.unpack_keywords(
+      extBuf,
+      this.ext_size,
+      0,
+      this.headrep === 'EEEI',
+    );
+    this._extHeaderPending = false;
   }
 
   /**
@@ -231,8 +280,10 @@ class BlueHeader {
    *
    * @memberOf BlueHeader
    * @private
+   * @param {boolean} [headerOnly=false] - Whether buf holds only the header;
+   *       if so, an extended header outside buf is left for the reader to fetch
    */
-  setHeader() {
+  setHeader(headerOnly) {
     const dvhdr = new DataView(this.buf);
     this.version = ab2str(this.buf.slice(0, 4));
     this.headrep = ab2str(this.buf.slice(4, 8));
@@ -263,14 +314,43 @@ class BlueHeader {
     }
     this.data_start = dvhdr.getFloat64(32, littleEndianHdr);
     this.data_size = dvhdr.getFloat64(40, littleEndianHdr);
+    this._extHeaderPending = false;
     if (this.ext_size) {
-      this.ext_header = this.unpack_keywords(
-        this.buf,
-        this.ext_size,
-        this.ext_start * 512,
-        littleEndianHdr,
-      );
+      const extEnd = this.ext_start * 512 + this.ext_size;
+      if (headerOnly && extEnd > this.buf.byteLength) {
+        this._extHeaderPending = true;
+      } else {
+        this.ext_header = this.unpack_keywords(
+          this.buf,
+          this.ext_size,
+          this.ext_start * 512,
+          littleEndianHdr,
+        );
+      }
     }
+  }
+
+  /**
+   * Internal method that derives the per-scalar, per-atom and per-element
+   * sizes from the format and class.
+   *
+   * @private
+   * @memberOf BlueHeader
+   */
+  _setGeometry() {
+    this.spa = BlueHeader._SPA[this.format[0]];
+    this.bps = BlueHeader._BPS[this.format[1]];
+    this.bpa = this.spa * this.bps;
+
+    // atoms per element (ape) differs between
+    // type 1000 and type 2000
+    if (this['class'] === 1) {
+      this.ape = 1;
+    } else if (this['class'] === 2) {
+      this.ape = this.subsize;
+    }
+
+    this.bpe = this.ape * this.bpa;
   }
 
   /**
@@ -289,19 +369,7 @@ class BlueHeader {
       littleEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
     }
 
-    this.spa = BlueHeader._SPA[this.format[0]];
-    this.bps = BlueHeader._BPS[this.format[1]];
-    this.bpa = this.spa * this.bps;
-
-    // atoms per element (ape) differs between
-    // type 1000 and type 2000
-    if (this['class'] === 1) {
-      this.ape = 1;
-    } else if (this['class'] === 2) {
-      this.ape = this.subsize;
-    }
-
-    this.bpe = this.ape * this.bpa;
+    this._setGeometry();
 
     // TODO handle mismatch between host and data endianness using arrayBufferEndianness
     const arrayBufferLittleEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
@@ -310,7 +378,9 @@ class BlueHeader {
       (arrayBufferLittleEndian && !littleEndian) ||
       (arrayBufferBigEndian && littleEndian)
     ) {
-      throw new Error(`Not supported ${BlueHeader.ARRAY_BUFFER_ENDIANNESS} ${littleEndian}`);
+      throw new Error(
+        `Not supported ${BlueHeader.ARRAY_BUFFER_ENDIANNESS} ${littleEndian}`,
+      );
     }
     if (buf) {
       if (offset && data_end && offset < buf.byteLength) {
@@ -320,6 +390,9 @@ class BlueHeader {
       } else if (!offset) {
         this.dview = this.createArray(buf);
         this.size = this.dview.length / (this.spa * this.ape);
+      } else {
+        // Header-only read: the data isn't in buf, so derive size from the header
+        this.size = this.data_size / this.bpe;
       }
     } else {
       this.dview = this.createArray(null, null, this.size);
@@ -346,16 +419,20 @@ class BlueHeader {
     const dic_index = {};
     const dict_keywords = {};
     let ii = 0;
-    let temp_buf = buf.slice(offset, offset + lbuf);
+    const temp_buf = buf.slice(offset, offset + lbuf);
     const dvhdr = new DataView(temp_buf);
-    while (ii < lbuf) {
+    while (ii < dvhdr.byteLength) {
+      const remaining = dvhdr.byteLength - ii;
+      if (remaining < 8) {
+        throw new Error('Incomplete extended header keyword');
+      }
       idata = ii + 8;
       lkey = dvhdr.getUint32(ii, littleEndian);
-      if (lkey <= 0 || lkey > lbuf - ii) {
-        break;
+      lextra = dvhdr.getUint16(ii + 4, littleEndian);
+      ltag = dvhdr.getUint8(ii + 6);
+      if (lkey > remaining || lextra < 8 + ltag || lextra > lkey) {
+        throw new Error('Invalid extended header keyword size');
       }
-      lextra = dvhdr.getInt16(ii + 4, littleEndian);
-      ltag = dvhdr.getInt8(ii + 6);
       format = ab2str(temp_buf.slice(ii + 7, ii + 8));
       ldata = lkey - lextra;
       itag = idata + ldata;
@@ -363,6 +440,9 @@ class BlueHeader {
       if (format === 'A') {
         data = ab2str(temp_buf.slice(idata, idata + ldata));
       } else if (BlueHeader._XM_TO_DATAVIEW[format]) {
+        if (ldata < BlueHeader._BPS[format]) {
+          throw new Error(`Incomplete keyword data for tag ${tag}`);
+        }
         let parseFunc = BlueHeader._XM_TO_DATAVIEW[format];
         if (typeof parseFunc === 'string') {
           data = dvhdr[parseFunc](idata, littleEndian);
@@ -437,9 +517,15 @@ class BlueHeader {
     if (buf) {
       if (Array.isArray(buf) && Array.isArray(buf[0])) {
         // Flatten 2-D array into 1-D
-        length = buf.length * buf[0].length;
-        buf = buf.flat();
-        result = new TypedArray(buf, offset, length);
+        const flat = [];
+        buf.forEach((row) => {
+          if (Array.isArray(row)) {
+            row.forEach((value) => flat.push(value));
+          } else {
+            flat.push(row);
+          }
+        });
+        result = new TypedArray(flat);
       } else if (Array.isArray(buf) && ArrayBuffer.isView(buf[0])) {
         // Flatten 2-D array of TypedArrays
         length = buf.length * buf[0].length;
@@ -478,6 +564,55 @@ class BlueFileReader extends BaseFileReader {
    */
   constructor(options) {
     super(BlueHeader, options);
+  }
+
+  /**
+   * Read a local Bluefile. With `{ lazy: true }`, reads only the header
+   * (and the extended header, wherever it is) and returns a Promise for a
+   * BlueHeader without dview. Fetch data on demand with
+   * `hdr.getDataSlice(elementStart, elementEnd)`, which resolves to the
+   * scalars of those elements in host byte order; an element is `bpe` bytes
+   * (one frame for type 2000). Release cached data with `hdr.clearCache()`.
+   *
+   * @memberof BlueFileReader
+   * @param {File|Blob} theFile - the Bluefile
+   * @param {?function} onload - callback for eager reads; must be null or
+   *       undefined for lazy reads
+   * @param {object} [options]
+   * @param {boolean} [options.lazy=false] - read data on demand
+   * @param {AbortSignal} [options.signal] - cancels lazy reads
+   * @returns {void|Promise<BlueHeader>} a Promise when lazy
+   */
+  read(theFile, onload, options) {
+    return super.read(theFile, onload, options);
+  }
+
+  /**
+   * Read a Bluefile from a URL. With `{ lazy: true }`, reads only the header
+   * (and the extended header) with HTTP Range requests and returns a
+   * Promise; data is fetched on demand as with {@link BlueFileReader#read}.
+   * The server must answer Range requests with 206 and, cross-origin, expose
+   * Content-Range. Lazy reads use fetch, so they don't support file:// URLs.
+   *
+   * @memberof BlueFileReader
+   * @param {string} href - the URL for the Bluefile
+   * @param {?function} onload - callback for eager reads; must be null or
+   *       undefined for lazy reads
+   * @param {object} [options]
+   * @param {boolean} [options.lazy=false] - read data on demand
+   * @param {AbortSignal} [options.signal] - cancels lazy reads
+   * @returns {XMLHttpRequest|Promise<BlueHeader>} a Promise when lazy
+   */
+  read_http(href, onload, options) {
+    return super.read_http(href, onload, options);
+  }
+
+  /**
+   * @private
+   * @memberof BlueFileReader
+   */
+  _readLazy(source, onload, options, isHttp) {
+    return readLazyBlue(this, source, onload, options, isHttp);
   }
 }
 

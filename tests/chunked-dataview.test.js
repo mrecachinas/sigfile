@@ -168,6 +168,26 @@ describe('ChunkedDataView', () => {
     ]);
   });
 
+  it('retries after the fetcher returns the wrong byte length', async () => {
+    const source = createTestBuffer(32);
+    let calls = 0;
+    const cdv = new ChunkedDataView({
+      fetcher: (start, end) => {
+        calls++;
+        return Promise.resolve(
+          source.slice(start, calls === 1 ? end - 1 : end),
+        );
+      },
+      totalByteLength: source.byteLength,
+      chunkSize: 16,
+    });
+
+    await expect(cdv.getRange(0, 8)).rejects.toThrow(RangeError);
+    expect(cdv.cachedChunks).to.equal(0);
+    expect(await cdv.getRange(0, 8)).to.deep.equal(source.slice(0, 8));
+    expect(calls).to.equal(2);
+  });
+
   it('does not repopulate the cache from a read that was pending when cleared', async () => {
     let completeRead;
     const cdv = new ChunkedDataView({

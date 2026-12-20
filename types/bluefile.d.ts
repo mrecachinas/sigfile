@@ -1,8 +1,14 @@
 import BitArray from './bitarray';
 import { BaseFileReader } from './basefilereader';
+import { ChunkedDataView } from './chunked-dataview';
 
 export interface BlueHeaderOptions {
   ext_header_type?: 'dict' | 'json' | 'list';
+}
+
+export interface BlueHeaderConstructorOptions extends BlueHeaderOptions {
+  /** Parse only the header; size is set but dview isn't. Used by lazy reads. */
+  header_only?: boolean;
 }
 
 type TypedArray =
@@ -35,18 +41,20 @@ export declare class BlueHeader {
   ydelta: number | undefined;
   data_start: number;
   data_size: number;
-  ext_header: Record<string, unknown> | Array<{ tag: string; value: unknown }>;
+  /** Undefined when the file has no extended header. */
+  ext_header?: Record<string, unknown> | Array<{ tag: string; value: unknown }>;
   spa: number;
   bps: number;
   bpa: number;
   ape: number;
   bpe: number;
   size: number;
-  dview: TypedArray | BitArray;
+  /** Undefined after readheader(), which doesn't load the data. */
+  dview?: TypedArray | BitArray;
   file: File | Blob | undefined;
   file_name: string | undefined;
 
-  constructor(buf: ArrayBuffer | null, options?: BlueHeaderOptions);
+  constructor(buf: ArrayBuffer | null, options?: BlueHeaderConstructorOptions);
 
   setHeader(): void;
   setData(
@@ -55,6 +63,13 @@ export declare class BlueHeader {
     data_end: number,
     littleEndian?: boolean,
   ): void;
+  /**
+   * Byte range [start, end) of an extended header that a header-only parse
+   * couldn't reach, or null.
+   */
+  pendingExtHeaderRange(): [number, number] | null;
+  /** Unpack extended header bytes read from pendingExtHeaderRange(). */
+  setExtHeader(extBuf: ArrayBuffer): void;
   createArray(
     buf: ArrayBuffer | null,
     offset?: number,
@@ -68,6 +83,56 @@ export declare class BlueHeader {
   ): Record<string, unknown> | Array<{ tag: string; value: unknown }>;
 }
 
+export interface LazyReadOptions {
+  lazy: true;
+  /** Aborting rejects the open and any later getDataSlice() calls. */
+  signal?: AbortSignal;
+}
+
+/** A BlueHeader from a lazy read: it has no dview; fetch data on demand. */
+export interface LazyBlueHeader extends BlueHeader {
+  dview?: undefined;
+  /** @internal */
+  _chunkedView: ChunkedDataView;
+  /**
+   * Fetch elements [elementStart, elementEnd), clamped to size. An element
+   * is bpe bytes: one atom for type 1000, one frame for type 2000. Resolves
+   * to all scalars of those elements in host byte order; packed-bit (P)
+   * formats resolve to a BitArray.
+   */
+  getDataSlice(
+    elementStart: number,
+    elementEnd: number,
+  ): Promise<TypedArray | BitArray>;
+  /** Discard cached data. */
+  clearCache(): void;
+}
+
 export declare class BlueFileReader extends BaseFileReader<BlueHeader> {
   constructor(options?: BlueHeaderOptions);
+
+  read(
+    theFile: File | Blob,
+    onload: (hdr: BlueHeader | null, err?: unknown) => void,
+  ): void;
+  /** Read only the header now and data on demand. */
+  read(
+    theFile: File | Blob,
+    onload: null | undefined,
+    options: LazyReadOptions,
+  ): Promise<LazyBlueHeader>;
+
+  read_http(
+    href: string,
+    onload: (hdr: BlueHeader | null, err?: unknown) => void,
+  ): XMLHttpRequest;
+  /**
+   * Read only the header now and data on demand with HTTP Range requests.
+   * The server must answer with 206 and, cross-origin, expose Content-Range.
+   */
+  read_http(
+    href: string,
+    onload: null | undefined,
+    options: LazyReadOptions,
+  ): Promise<LazyBlueHeader>;
 }

@@ -7,7 +7,6 @@ type TypedArray =
   | Uint16Array
   | Int32Array
   | Uint32Array
-  | Float32Array
   | Float64Array;
 
 export declare class MatHeader {

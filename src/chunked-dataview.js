@@ -132,6 +132,11 @@ class ChunkedDataView {
 
     const byteStart = firstChunk * this.chunkSize;
     const byteEnd = Math.min(nextChunk * this.chunkSize, this.totalByteLength);
+    const release = () => {
+      for (let i = firstChunk; i < nextChunk; i++) {
+        if (this._inFlight.get(i) === read) this._inFlight.delete(i);
+      }
+    };
     const read = {
       byteStart,
       buffer: Promise.resolve()
@@ -151,11 +156,16 @@ class ChunkedDataView {
           }
           return buffer;
         })
-        .finally(() => {
-          for (let i = firstChunk; i < nextChunk; i++) {
-            if (this._inFlight.get(i) === read) this._inFlight.delete(i);
-          }
-        }),
+        .then(
+          (buffer) => {
+            release();
+            return buffer;
+          },
+          (err) => {
+            release();
+            throw err;
+          },
+        ),
     };
     for (let i = firstChunk; i < nextChunk; i++) {
       this._inFlight.set(i, read);

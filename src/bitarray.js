@@ -3,6 +3,8 @@
  * for a binary array.
  */
 class BitArray {
+  #bitLength;
+
   /**
    * Constructor for `BitArray`
    *
@@ -18,11 +20,17 @@ class BitArray {
    *
    * @memberOf BitArray
    * @param {ArrayBuffer|number} buf - Either an existing buffer containing data
-   *                                   or a number indicating the size of the BitArray
+   *                                   or a non-negative integer bit count
    * @returns {BitArray}
    */
   constructor(buf) {
-    if (!(buf instanceof ArrayBuffer) && typeof buf === 'number') {
+    if (typeof buf === 'number') {
+      if (!Number.isSafeInteger(buf) || buf < 0) {
+        throw new RangeError(
+          'BitArray length must be a non-negative safe integer',
+        );
+      }
+      this.#bitLength = buf;
       this.buffer = new ArrayBuffer(Math.ceil(buf / 8));
       this.u8 = new Uint8Array(this.buffer);
     } else {
@@ -31,13 +39,13 @@ class BitArray {
     }
     return new Proxy(this, {
       get(obj, prop) {
-        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+        if (typeof prop === 'string' && /^-?\d+$/.test(prop)) {
           return obj.getBit(Number(prop));
         }
         return Reflect.get(obj, prop);
       },
       set(obj, prop, value) {
-        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+        if (typeof prop === 'string' && /^-?\d+$/.test(prop)) {
           obj.setBit(Number(prop), value);
           return true;
         }
@@ -75,10 +83,11 @@ class BitArray {
    *
    * @memberOf BitArray
    * @param {number} idx - Bit index
-   * @returns {number} 0 or 1 depending on if bit at `idx` is set
+   * @returns {number|undefined} 0 or 1 for an in-bounds bit, otherwise undefined
    */
   getBit(idx) {
-    const v = this.u8[idx >> 3];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= this.length) return;
+    const v = this.u8[Math.floor(idx / 8)];
     const off = idx & 0x7;
     return (v >> (7 - off)) & 1;
   }
@@ -96,14 +105,14 @@ class BitArray {
    * @returns {number} The size of `BitArray` in number of bits
    */
   get length() {
-    return this.u8.byteLength * 8;
+    return this.#bitLength ?? this.u8.byteLength * 8;
   }
 
   /**
    * Set the bit at bit index `idx`
    *
    * Note: Non-zero `val` will set the bit to 1. 0 or undefined
-   * `val` will set the bit to 0.
+   * `val` will set the bit to 0. Out-of-bounds writes are ignored.
    *
    * @example <caption>Set the bit at index 0 to 1</caption>
    * const u8_arr = new Uint8Array([255, 0]);
@@ -115,11 +124,13 @@ class BitArray {
    * @param {number?} val Value of bit to set (0 or 1)
    */
   setBit(idx, val) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= this.length) return;
+    const byte = Math.floor(idx / 8);
     const off = idx & 0x7;
     if (val) {
-      this.u8[idx >> 3] |= 0x80 >> off;
+      this.u8[byte] |= 0x80 >> off;
     } else {
-      this.u8[idx >> 3] &= ~(0x80 >> off);
+      this.u8[byte] &= ~(0x80 >> off);
     }
   }
 
@@ -136,7 +147,7 @@ class BitArray {
   setArray(array) {
     // Iterate over `array.length` in case `.forEach`
     // hasn't been defined for `array`'s type
-    const len = array.length;
+    const len = Math.min(array.length, this.length);
     for (let i = 0; i < len; i++) {
       this.setBit(i, array[i]);
     }
@@ -161,9 +172,9 @@ class BitArray {
    */
   subarray(start, stop) {
     let sub = [];
-    start = start ?? 0;
+    start = Math.trunc(start ?? 0);
     start = start < 0 ? 0 : start;
-    stop = stop ?? this.length;
+    stop = Math.trunc(stop ?? this.length);
     stop = stop > this.length ? this.length : stop;
     for (let i = start; i < stop; i++) {
       sub.push(this.getBit(i));

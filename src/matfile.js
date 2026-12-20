@@ -352,43 +352,15 @@ class MatHeader {
       );
       currIndex += dimTypeSize;
 
-      // array name type
-      let arrayNameTypeNum = dvhdr.getUint32(currIndex - 1, littleEndianData);
-      currIndex += 4;
-
-      let nameSize = 0;
-      let small = false;
-      if (arrayNameTypeNum > 15) {
-        arrayNameTypeNum &= 0x00ff;
-        small = true;
-        nameSize = dvhdr.getUint16(currIndex - 3, littleEndianData);
-      }
-
-      const arrayNameTypeName = MatHeader.dataTypeNames[arrayNameTypeNum].name;
-      const _arrayNameTypeSize = MatHeader.dataTypeNames[arrayNameTypeNum].size;
-
-      if (!small) {
-        nameSize = this.getDataWithType(
-          dvhdr,
-          arrayNameTypeName,
-          currIndex - 1,
-          littleEndianData,
-        );
-        currIndex += 4;
-      }
-
-      // Pad to end of 64 bit word if necessary
-      // If small, we will pad from the middle to the end of a 64 bit word;
-      // Otherwise, pat from start of a new word
-      const rndUp = small ? (4 - (nameSize % 4)) % 4 : (8 - (nameSize % 8)) % 8;
-
-      const jumpTo = nameSize + rndUp;
-      currIndex += jumpTo;
-
-      // set the data field in the header (only if buffer is large enough)
-      if (currIndex - 1 < this.buf.byteLength) {
-        this.setData(this.buf, dvhdr, currIndex, littleEndianData);
-      }
+      const name = MatHeader.readElementTag(
+        dvhdr,
+        currIndex - 1,
+        littleEndianData,
+      );
+      const dataOffset = name.small
+        ? name.offset + 4
+        : name.offset + Math.ceil(name.size / 8) * 8;
+      this.setData(this.buf, dvhdr, dataOffset + 1, littleEndianData);
     }
   }
 
@@ -436,9 +408,26 @@ class MatHeader {
     }
     if (typeof typeFunc === 'string') {
       return dv[typeFunc](offset, littleEndian);
-    } else {
-      return typeFunc(dv, offset, littleEndian);
     }
+    return typeFunc(dv, offset, littleEndian);
+  }
+
+  static readElementTag(dv, offset, littleEndian) {
+    if (offset + 8 > dv.byteLength) {
+      throw new Error('Incomplete MAT-file element tag');
+    }
+    const word = dv.getUint32(offset, littleEndian);
+    // Compact tags store a 16-bit type and size, with four inline data bytes.
+    const small = word > 0xffff;
+    const type = small ? dv.getUint16(offset, littleEndian) : word;
+    const size = small
+      ? dv.getUint16(offset + 2, littleEndian)
+      : dv.getUint32(offset + 4, littleEndian);
+    const dataOffset = offset + (small ? 4 : 8);
+    if ((small && size > 4) || size > dv.byteLength - dataOffset) {
+      throw new Error('Invalid MAT-file element size');
+    }
+    return { type, size, offset: dataOffset, small };
   }
 
   /**
@@ -450,38 +439,16 @@ class MatHeader {
    * @param   littleEndian
    */
   setData(buf, dvhdr, currIndex, littleEndian) {
-    let arrayValSize;
-
-    // Array value(s) type:
-    let typeNum = dvhdr.getUint32(currIndex - 1, littleEndian);
-
-    // Check for MATLAB "small element type"
-    let small = false;
-    if (typeNum > 15) {
-      typeNum &= 0x00ff;
-      small = true;
-      arrayValSize = dvhdr.getUint16(currIndex + 1, littleEndian);
-    } else {
-      currIndex += 4;
-    }
-
-    const typeName = MatHeader.dataTypeNames[typeNum].name;
-    const typeSize = MatHeader.dataTypeNames[typeNum].size;
-
-    if (!small) {
-      arrayValSize = dvhdr.getUint32(currIndex - 1, littleEndian);
-      small = false;
-    }
-
-    currIndex += 4;
-
-    // Get JS array from MATLAB array
-    this.dview = this.createArray(
-      buf,
+    const { type, size, offset } = MatHeader.readElementTag(
+      dvhdr,
       currIndex - 1,
-      arrayValSize / typeSize,
-      typeName,
+      littleEndian,
     );
+    const info = MatHeader.dataTypeNames[type];
+    if (!info || !info.size || size % info.size !== 0) {
+      throw new Error(`Invalid MAT-file data type or size: ${type}, ${size}`);
+    }
+    this.dview = this.createArray(buf, offset, size / info.size, info.name);
   }
 }
 

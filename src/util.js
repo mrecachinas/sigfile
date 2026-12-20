@@ -145,24 +145,19 @@ function applySupportsTypedArray() {
 }
 
 /**
- * Convert an ArrayBuffer to a string
+ * Convert a buffer to a string by mapping each byte to the same code unit.
  *
  * @memberOf util
  * @param   {ArrayBuffer | Array} buf - Data buffer
- * @param   {boolean} [apply=undefined] - whether or not apply supports typed arrays
  * @returns {string} The string representation of the data buffer
  */
 function ab2str(buf) {
   const uintbuf = new Uint8Array(buf);
-  if (typeof TextDecoder !== 'undefined') {
-    return new TextDecoder('latin1').decode(uintbuf);
-  }
-  // Chunked fallback to avoid stack overflow with Function.prototype.apply
+  // Limit the number of arguments passed to fromCharCode.
   const CHUNK_SIZE = 8192;
   let result = '';
   for (let i = 0; i < uintbuf.length; i += CHUNK_SIZE) {
-    const chunk = uintbuf.subarray(i, Math.min(i + CHUNK_SIZE, uintbuf.length));
-    result += String.fromCharCode.apply(null, chunk);
+    result += String.fromCharCode(...uintbuf.subarray(i, i + CHUNK_SIZE));
   }
   return result;
 }
