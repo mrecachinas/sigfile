@@ -1,5 +1,6 @@
 /**
- * BitArray class implementing a binary array with Proxy-based index access.
+ * BitArray class implementing the JS `TypedArray` interface
+ * for a binary array.
  */
 
 type BitValue = 0 | 1;
@@ -7,53 +8,108 @@ type BitValue = 0 | 1;
 class BitArray {
   buffer: ArrayBuffer;
   u8: Uint8Array;
+  /** Number of bits; the last byte of `u8` may hold padding past it. */
+  _length: number;
 
-  constructor(buf: ArrayBuffer | number) {
+  /**
+   * This allows you to provide either an `ArrayBuffer` with pre-existing
+   * data or a requested bit-size of the BitArray.
+   *
+   * @example <caption>Setting up BitArray with requested number of bits</caption>
+   * const arr = new BitArray(32);
+   *
+   * @example <caption>Setting up BitArray from another ArrayBuffer</caption>
+   * const u8_arr = new Uint8Array([255, 230]);
+   * const arr = new BitArray(u8_arr.buffer);
+   *
+   * @example <caption>Viewing part of an ArrayBuffer, like a typed array</caption>
+   * // 16 bits starting at byte 512
+   * const arr = new BitArray(buffer, 512, 16);
+   *
+   * @param buf - Either an existing buffer containing data or a number
+   *   indicating the size of the BitArray in bits
+   * @param byteOffset - Byte offset into `buf` where the bits start
+   * @param length - Number of bits; defaults to the rest of `buf`
+   */
+  constructor(buf: ArrayBuffer | number, byteOffset?: number, length?: number) {
     if (!(buf instanceof ArrayBuffer) && typeof buf === 'number') {
-      this.buffer = new ArrayBuffer(buf / 8);
+      this.buffer = new ArrayBuffer(Math.ceil(buf / 8));
       this.u8 = new Uint8Array(this.buffer);
+      this._length = buf;
     } else {
-      this.buffer = buf as ArrayBuffer;
-      this.u8 = new Uint8Array(buf as ArrayBuffer);
+      this.buffer = buf;
+      this.u8 =
+        length === undefined
+          ? new Uint8Array(buf, byteOffset || 0)
+          : new Uint8Array(buf, byteOffset || 0, Math.ceil(length / 8));
+      this._length = length === undefined ? this.u8.byteLength * 8 : length;
     }
     return new Proxy(this, {
       get(obj: BitArray, prop: string | symbol): unknown {
-        const value = (obj as unknown as Record<string | symbol, unknown>)[
-          prop
-        ];
-        if (!value) {
+        if (BitArray._isIndex(prop)) {
           return obj.getBit(Number(prop));
-        } else {
-          return value;
         }
+        return (obj as unknown as Record<string | symbol, unknown>)[prop];
       },
       set(obj: BitArray, prop: string | symbol, value: unknown): boolean {
-        const propInt = parseInt(String(prop), 10);
-        if (Number.isNaN(propInt)) {
-          return false;
+        if (BitArray._isIndex(prop)) {
+          obj.setBit(Number(prop), value as number);
         } else {
-          obj.setBit(propInt, value as number);
-          return true;
+          (obj as unknown as Record<string | symbol, unknown>)[prop] = value;
         }
+        return true;
       },
     });
   }
 
+  /**
+   * Whether a property key is a canonical array index, like '0' or '12'.
+   *
+   * @private
+   */
+  static _isIndex(prop: string | symbol): prop is string {
+    return typeof prop === 'string' && /^(0|[1-9]\d*)$/.test(prop);
+  }
+
+  /**
+   * Wrapper around `BitArray.setArray` to ensure further
+   * compliance to TypedArray interface.
+   */
   set(array: ArrayLike<number>): void {
     this.setArray(array);
   }
 
-  getBit(idx: number): BitValue {
+  /**
+   * Get the bit (0 or 1) at bit index `idx`, or undefined if `idx` is out
+   * of range.
+   *
+   * @example
+   * // returns 1
+   * const arr = new BitArray(new Uint8Array([255, 0]).buffer);
+   * arr.getBit(0)
+   */
+  getBit(idx: number): BitValue | undefined {
+    if (!(idx >= 0 && idx < this._length)) {
+      return undefined;
+    }
     const v = this.u8[idx >> 3]!;
     const off = idx & 0x7;
     return ((v >> (7 - off)) & 1) as BitValue;
   }
 
+  /** Size of the `BitArray` in bits. */
   get length(): number {
-    return this.u8.byteLength * 8;
+    return this._length;
   }
 
+  /**
+   * Set the bit at bit index `idx`. Non-zero `val` sets the bit to 1; 0 or
+   * undefined sets it to 0. Indices outside the array are ignored.
+   */
   setBit(idx: number, val?: number): void {
+    if (!(idx >= 0 && idx < this._length)) {
+      return;
+    }
     const off = idx & 0x7;
     if (val) {
       this.u8[idx >> 3]! |= 0x80 >> off;
@@ -62,21 +118,27 @@ class BitArray {
     }
   }
 
+  /** Set the BitArray's bits from an array of 0s and 1s. */
   setArray(array: ArrayLike<number>): void {
+    // Iterate over `array.length` in case `.forEach`
+    // hasn't been defined for `array`'s type
     const len = array.length;
     for (let i = 0; i < len; i++) {
       this.setBit(i, array[i]);
     }
   }
 
-  subarray(start?: number, stop?: number): number[] {
-    const sub: number[] = [];
-    start = start || 0;
+  /**
+   * Returns the bits in [start, stop); the whole array by default.
+   */
+  subarray(start?: number, stop?: number): BitValue[] {
+    const sub: BitValue[] = [];
+    start = start == null ? 0 : start;
     start = start < 0 ? 0 : start;
-    stop = stop || this.length;
+    stop = stop == null ? this.length : stop;
     stop = stop > this.length ? this.length : stop;
     for (let i = start; i < stop; i++) {
-      sub.push(this.getBit(i));
+      sub.push(this.getBit(i)!);
     }
     return sub;
   }

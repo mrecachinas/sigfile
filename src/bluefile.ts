@@ -25,7 +25,7 @@
 
 import { BaseFileReader } from './basefilereader';
 import BitArray from './bitarray';
-import { ab2str, endianness, getInt64 } from './util';
+import { ab2str, endianness, getInt64, swapBytes } from './util';
 
 export type ExtHeaderType =
   | 'dict'
@@ -40,6 +40,11 @@ export interface BlueHeaderOptions {
   ext_header_type?: ExtHeaderType;
 }
 
+export interface BlueHeaderConstructorOptions extends BlueHeaderOptions {
+  /** Parse only the header; size is set but dview isn't. Used by readheader(). */
+  header_only?: boolean;
+}
+
 export type BlueTypedArray =
   | BitArray
   | Int8Array
@@ -49,15 +54,21 @@ export type BlueTypedArray =
   | Float32Array
   | Float64Array;
 
-type BlueTypedArrayConstructor =
-  | typeof BitArray
-  | typeof Int8Array
-  | typeof Uint8Array
-  | typeof Int16Array
-  | typeof Int32Array
-  | typeof Float32Array
-  | typeof Float64Array
-  | null;
+/**
+ * Data accepted by `BlueHeader.setData()` and `createArray()`: an
+ * `ArrayBuffer`, a flat array or typed array of samples, or a 2-D array
+ * (an array of arrays or typed arrays, one per frame).
+ */
+export type BlueData =
+  | ArrayBuffer
+  | ArrayLike<number>
+  | ReadonlyArray<ArrayLike<number>>;
+
+type BlueTypedArrayConstructor = new (
+  buf: ArrayBuffer | ArrayLike<number> | number,
+  byteOffset?: number,
+  length?: number,
+) => BlueTypedArray;
 
 type DataViewMethod =
   | 'getUint8'
@@ -72,23 +83,80 @@ type DataViewParser =
   | ((dv: DataView, index: number, littleEndian: boolean) => number)
   | null;
 
-/**
- * Data accepted by `BlueHeader.setData()` and `createArray()`: an
- * `ArrayBuffer`, a flat array or typed array of samples, or a 2-D array
- * (an array of arrays or typed arrays, one per frame).
- */
-export type BlueData =
-  | ArrayBuffer
-  | ArrayLike<number>
-  | ReadonlyArray<ArrayLike<number>>;
-
 export type ExtHeaderDict = Record<string, string | number>;
 export type ExtHeaderList = Array<{ tag: string; value: string | number }>;
 export type ExtHeader = ExtHeaderDict | ExtHeaderList;
 
+function isArrayBuffer(buf: unknown): buf is ArrayBuffer {
+  // Not instanceof: buffers from another realm (iframes, jsdom) fail it
+  return Object.prototype.toString.call(buf) === '[object ArrayBuffer]';
+}
+
+/**
+ * Bluefiles are a binary format directly supported by SigPlot.  A Bluefile consists of a 512-byte header
+ * followed by binary data.
+ *
+ * For more information on BLUEFILES, please visit http://nextmidas.techma.com/nm/htdocs/usersguide/BlueFiles.html
+ *
+ * | Offset  |  Name      | Size |  Type      | Description                                |
+ * |:--------|:-----------|:-----|:-----------|:-------------------------------------------|
+ * |  0      |  version   | 4    |  char[4]   | Header version                             |
+ * |  4      |  head_rep  | 4    |  char[4]   | Header representation                      |
+ * |  8      |  data_rep  | 4    |  char[4]   | Data representation                        |
+ * | 12      |  detached  | 4    |  int_4     | Detached header                            |
+ * | 16      |  protected | 4    |  int_4     | Protected from overwrite                   |
+ * | 20      |  pipe      | 4    |  int_4     | Pipe mode (N/A)                            |
+ * | 24      |  ext_start | 4    |  int_4     | Extended header start, in 512-byte blocks  |
+ * | 28      |  ext_size  | 4    |  int_4     | Extended header size in bytes              |
+ * | 32      |  data_start| 8    |  real_8    | Data start in bytes                        |
+ * | 40      |  data_size | 8    |  real_8    | Data size in bytes                         |
+ * | 48      |  type      | 4    |  int_4     | File type code                             |
+ * | 52      |  format    | 2    |  char[2]   | Data format code                           |
+ * | 54      |  flagmask  | 2    |  int_2     | 16-bit flagmask (1=flagbit)                |
+ * | 56      |  timecode  | 8    |  real_8    | Time code field                            |
+ * | 64      |  inlet     | 2    |  int_2     | Inlet owner                                |
+ * | 66      |  outlets   | 2    |  int_2     | Number of outlets                          |
+ * | 68      |  outmask   | 4    |  int_4     | Outlet async mask                          |
+ * | 72      |  pipeloc   | 4    |  int_4     | Pipe location                              |
+ * | 76      |  pipesize  | 4    |  int_4     | Pipe size in bytes                         |
+ * | 80      |  in_byte   | 8    |  real_8    | Next input byte                            |
+ * | 88      |  out_byte  | 8    |  real_8    | Next out byte (cumulative)                 |
+ * | 96      |  outbytes  | 64   |  real_8[8] | Next out byte (each outlet)                |
+ * | 160     |  keylength | 4    |  int_4     | Length of keyword string                   |
+ * | 164     |  keywords  | 92   |  char[92]  | User defined keyword string                |
+ * | 256     |  Adjunct   | 256  |  char[256] | Type-specific adjunct union (See below for 1000 and 2000 type bluefiles)|
+ *
+ *
+ * Type-1000 Adjunct
+ *
+ * | Offset | Name | Size | Type | Description                      |
+ * :--------|:-----|:-----|:-----|:---------------------------------|
+ * |  0     |xstart| 8    |real_8| Abscissa value for first sample  |
+ * |  8     |xdelta| 8    |real_8| Abscissa interval between samples|
+ * | 16     |xunits| 4    | int_4| Units for abscissa values        |
+ *
+ * Type-2000 Adjunct
+ *
+ * | Offset | Name  | Size | Type | Description                          |
+ * |:-------|:------|:-----|:-----|:-------------------------------------|
+ * |  0     |xstart |  8   |real_8| Frame (column) starting value        |
+ * |  8     |xdelta |  8   |real_8| Increment between samples in frame   |
+ * | 16     |xunits |  4   |int_4 | Frame (column) units                 |
+ * | 20     |subsize|  4   |int_4 | Number of data points per frame (row)|
+ * | 24     |ystart |  8   |real_8| Abscissa (row) start                 |
+ * | 32     |ydelta |  8   |real_8| Increment between frames             |
+ * | 36     |yunits |  4   |int_4 | Abscissa (row) unit code             |
+ */
 class BlueHeader {
+  /**
+   * Static member that indicates the endianness of the system,
+   * BlueHeader.ARRAY_BUFFER_ENDIANNESS.
+   * @memberOf BlueHeader
+class BlueHeader {
+  /** The endianness of the host, 'LE' or 'BE'. */
   static ARRAY_BUFFER_ENDIANNESS: 'LE' | 'BE' = endianness();
 
+  /** Scalars per atom for each format's first character. */
   static _SPA: Record<string, number> = {
     S: 1,
     C: 2,
@@ -109,6 +177,7 @@ class BlueHeader {
     9: 9,
   };
 
+  /** Bytes per scalar for each format's second character. */
   static _BPS: Record<string, number> = {
     P: 0.125,
     A: 1,
@@ -121,8 +190,8 @@ class BlueHeader {
     D: 8,
   };
 
-  static _XM_TO_TYPEDARRAY: Record<string, BlueTypedArrayConstructor> = {
-    P: BitArray,
+  static _XM_TO_TYPEDARRAY: Record<string, BlueTypedArrayConstructor | null> = {
+    P: BitArray as unknown as BlueTypedArrayConstructor,
     A: null,
     O: Uint8Array,
     B: Int8Array,
@@ -179,22 +248,100 @@ class BlueHeader {
   dview?: BlueTypedArray;
   file?: File | Blob;
   file_name?: string;
+  _extHeaderPending?: boolean;
 
-  constructor(buf: ArrayBuffer | null, options?: BlueHeaderOptions) {
+  /**
+   * Constructor for a BlueHeader that extracts parameters from the 512-byte
+   * Bluefile binary header.  If the data segment of the bluefile is also
+   * included in the provided buffer it will be accessible as well
+   * via the dview property.
+   *
+   * @param buf - An existing ArrayBuffer of Bluefile data, or null for an
+   *   empty header whose fields and data the caller sets.
+   * @param options - options that affect how the bluefile is read
+   * @param options.ext_header_type - if the BlueFile contains extended
+   *   header keywords, extract them either as a dictionary ("dict", "json",
+   *   {}, "XMTable", "JSON", "DICT"; the default) or as a list of key value
+   *   pairs. The keywords are on the ext_header property.
+   * @param options.header_only - whether buf holds only the header; if so,
+   *   size is derived from the header and dview is not set
+   * @throws {Error} if buf is truncated
+   * @see {@link http://nextmidas.techma.com/nm/nxm/sys/docs/MidasBlueFileFormat.pdf}
+   */
+  constructor(buf: ArrayBuffer | null, options?: BlueHeaderConstructorOptions) {
     if (options === undefined) {
       options = {};
     }
-    this.options = Object.assign({ ext_header_type: 'dict' }, options);
+    const { header_only: headerOnly, ...headerOptions } = options;
+    this.options = Object.assign({ ext_header_type: 'dict' }, headerOptions);
     this.buf = buf;
     if (this.buf != null) {
-      this.setHeader();
+      // Parse the header and keywords
+      this.setHeader(headerOnly);
       const ds = this.data_start;
       const de = this.data_start + this.data_size;
-      this.setData(this.buf, ds, de, this.littleEndianData);
+
+      if (headerOnly) {
+        // The data isn't in buf, so derive size from the header
+        this._setGeometry();
+        this.size = this.data_size / this.bpe;
+      } else {
+        if (de > this.buf.byteLength) {
+          throw new Error(
+            `Truncated Bluefile: data ends at byte ${de} but the file has ${this.buf.byteLength} bytes`,
+          );
+        }
+        // Parse the data
+        this.setData(this.buf, ds, de, this.littleEndianData);
+      }
     }
   }
 
-  setHeader(): void {
+  /**
+   * Byte range of the extended header that still needs to be read, or null
+   * if it was already parsed or the file has none. Only set after a
+   * header-only parse whose buffer ends before the extended header.
+   *
+   * @returns [start, end) byte offsets in the file
+   */
+  pendingExtHeaderRange(): [number, number] | null {
+    if (!this._extHeaderPending) {
+      return null;
+    }
+    const start = this.ext_start * 512;
+    return [start, start + this.ext_size];
+  }
+
+  /**
+   * Unpack extended header keywords read separately from the file, as
+   * returned by pendingExtHeaderRange().
+   *
+   * @param extBuf - the bytes of the extended header
+   */
+  setExtHeader(extBuf: ArrayBuffer): void {
+    if (extBuf.byteLength < this.ext_size) {
+      throw new Error(
+        `Truncated Bluefile: extended header needs ${this.ext_size} bytes but only ${extBuf.byteLength} were read`,
+      );
+    }
+    this.ext_header = this.unpack_keywords(
+      extBuf,
+      this.ext_size,
+      0,
+      this.headrep === 'EEEI',
+    );
+    this._extHeaderPending = false;
+  }
+
+  /**
+   * Internal method to parse the 512 byte header
+   * and unpack the extended header keywords
+   *
+   * @private
+   * @param headerOnly - Whether buf holds only the header; if so, an
+   *   extended header outside buf is left for the reader to fetch
+   */
+  setHeader(headerOnly?: boolean): void {
     const buf = this.buf as ArrayBuffer;
     const dvhdr = new DataView(buf);
     this.version = ab2str(buf.slice(0, 4));
@@ -208,6 +355,7 @@ class BlueHeader {
     this.class = this.type / 1000;
     this.format = ab2str(buf.slice(52, 54));
     this.timecode = dvhdr.getFloat64(56, littleEndianHdr);
+    // the adjunct starts at offset 0x100
     if (this.class === 1) {
       this.xstart = dvhdr.getFloat64(0x100, littleEndianHdr);
       this.xdelta = dvhdr.getFloat64(0x100 + 8, littleEndianHdr);
@@ -225,16 +373,61 @@ class BlueHeader {
     }
     this.data_start = dvhdr.getFloat64(32, littleEndianHdr);
     this.data_size = dvhdr.getFloat64(40, littleEndianHdr);
+    this._extHeaderPending = false;
     if (this.ext_size) {
-      this.ext_header = this.unpack_keywords(
-        buf,
-        this.ext_size,
-        this.ext_start * 512,
-        littleEndianHdr,
-      );
+      const extEnd = this.ext_start * 512 + this.ext_size;
+      if (extEnd <= buf.byteLength) {
+        this.ext_header = this.unpack_keywords(
+          buf,
+          this.ext_size,
+          this.ext_start * 512,
+          littleEndianHdr,
+        );
+      } else if (headerOnly) {
+        this._extHeaderPending = true;
+      } else {
+        throw new Error(
+          `Truncated Bluefile: extended header ends at byte ${extEnd} but the file has ${buf.byteLength} bytes`,
+        );
+      }
     }
   }
 
+  /**
+   * Internal method that derives the per-scalar, per-atom and per-element
+   * sizes from the format and class.
+   *
+   * @private
+   */
+  _setGeometry(): void {
+    this.spa = BlueHeader._SPA[this.format[0]!]!;
+    this.bps = BlueHeader._BPS[this.format[1]!]!;
+    this.bpa = this.spa * this.bps;
+
+    // atoms per element (ape) differs between
+    // type 1000 and type 2000
+    if (this.class === 1) {
+      this.ape = 1;
+    } else if (this.class === 2) {
+      this.ape = this.subsize;
+    }
+
+    this.bpe = this.ape * this.bpa;
+  }
+
+  /**
+   * Set dview from in-memory data: an ArrayBuffer, a typed array, an array
+   * of numbers, or a 2-D array of numbers or typed arrays. An ArrayBuffer
+   * can be limited to the byte range [offset, data_end). With null, dview
+   * is a zero-filled array of `size` elements.
+   *
+   * @param buf - the data
+   * @param offset - byte offset of the data in an ArrayBuffer
+   * @param data_end - byte offset of the end of the data in an ArrayBuffer
+   * @param littleEndian - byte order of the data; defaults to the host's.
+   *   Data in the other byte order is copied and byte-swapped; host-order
+   *   data in an ArrayBuffer is viewed in place without copying.
+   */
   setData(
     buf: BlueData | null,
     offset?: number,
@@ -245,44 +438,48 @@ class BlueHeader {
       littleEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
     }
 
-    this.spa = BlueHeader._SPA[this.format[0]!]!;
-    this.bps = BlueHeader._BPS[this.format[1]!]!;
-    this.bpa = this.spa * this.bps;
+    this._setGeometry();
 
-    if (this.class === 1) {
-      this.ape = 1;
-    } else if (this.class === 2) {
-      this.ape = this.subsize;
-    }
-
-    this.bpe = this.ape * this.bpa;
-
-    const arrayBufferLittleEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
-    const arrayBufferBigEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'BE';
-    if (
-      (arrayBufferLittleEndian && !littleEndian) ||
-      (arrayBufferBigEndian && this.littleEndianData)
-    ) {
-      throw new Error(
-        `Not supported ${BlueHeader.ARRAY_BUFFER_ENDIANNESS} ${littleEndian}`,
-      );
-    }
+    const hostLittleEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
+    const swap = littleEndian !== hostLittleEndian && this.bps > 1;
+    let dview: BlueTypedArray;
     if (buf) {
-      if (offset && data_end && offset < (buf as ArrayBuffer).byteLength) {
-        const length = (data_end - offset) / this.bps;
-        const dview = this.createArray(buf, offset, length);
-        this.dview = dview;
-        this.size = dview.length / (this.spa * this.ape);
-      } else if (!offset) {
-        const dview = this.createArray(buf);
-        this.dview = dview;
-        this.size = dview.length / (this.spa * this.ape);
+      if (isArrayBuffer(buf)) {
+        // offset 0 is a real range start, so test for null, not falsiness
+        const start = offset == null ? 0 : offset;
+        if (start > 0 && start >= buf.byteLength) {
+          // The data isn't in buf, so derive size from the header
+          this.size = this.data_size / this.bpe;
+          return;
+        }
+        const end = data_end == null ? buf.byteLength : data_end;
+        const length = (end - start) / this.bps;
+        dview = swap
+          ? this.createArray(swapBytes(buf, start, length, this.bps), 0, length)
+          : this.createArray(buf, start, length);
+      } else {
+        dview = this.createArray(buf);
       }
+      this.dview = dview;
+      this.size = dview.length / (this.spa * this.ape);
     } else {
       this.dview = this.createArray(null, undefined, this.size);
     }
   }
 
+  /**
+   * Internal method that unpacks the extended header keywords into
+   * either a object (i.e. dictionary) or a list of key-value pairs
+   * depending on this.options.ext_header_type.
+   *
+   * @author Sean Sullivan https://github.com/desean1625
+   * @private
+   * @param buf - Buffer where the keywords are located
+   * @param lbuf - Size of the extended header
+   * @param offset - Offset from the extended header
+   * @param littleEndian - Whether or not to parse as little endian
+   * @return Parsed keywords as an object from the header
+   */
   unpack_keywords(
     buf: ArrayBuffer,
     lbuf: number,
@@ -302,38 +499,46 @@ class BlueHeader {
     const dic_index: Record<string, number> = {};
     const dict_keywords: ExtHeaderDict = {};
     let ii = 0;
+    let unsafeInt64Count = 0;
     const temp_buf = buf.slice(offset, offset + lbuf);
     const dvhdr = new DataView(temp_buf);
     while (ii < lbuf) {
       idata = ii + 8;
       lkey = dvhdr.getUint32(ii, littleEndian);
+      // A zero or oversized keyword length would loop forever or read past
+      // the extended header; stop at the first corrupt keyword
+      if (lkey <= 0 || lkey > lbuf - ii) {
+        break;
+      }
       lextra = dvhdr.getInt16(ii + 4, littleEndian);
       ltag = dvhdr.getInt8(ii + 6);
       format = ab2str(temp_buf.slice(ii + 7, ii + 8));
       ldata = lkey - lextra;
       itag = idata + ldata;
       tag = ab2str(temp_buf.slice(itag, itag + ltag));
+      const parseFunc = BlueHeader._XM_TO_DATAVIEW[format];
       if (format === 'A') {
         data = ab2str(temp_buf.slice(idata, idata + ldata));
-      } else if (BlueHeader._XM_TO_DATAVIEW[format]) {
-        const parseFunc = BlueHeader._XM_TO_DATAVIEW[format]!;
+      } else if (parseFunc) {
         if (typeof parseFunc === 'string') {
-          data = (dvhdr[parseFunc] as (offset: number, le: boolean) => number)(
-            idata,
-            littleEndian,
-          );
+          data = dvhdr[parseFunc](idata, littleEndian);
         } else {
           data = parseFunc(dvhdr, idata, littleEndian);
+          if (!Number.isFinite(data)) {
+            unsafeInt64Count++;
+          }
         }
       } else {
+        // Should never get here.
         throw new Error(`Unsupported keyword format ${format} for tag ${tag}`);
       }
 
       if (typeof dic_index[tag] === 'undefined') {
         dic_index[tag] = 1;
       } else {
-        dic_index[tag]!++;
-        tag = `${tag}${dic_index[tag]!}`;
+        dic_index[tag] = dic_index[tag]! + 1;
+        // Force to string just in case the tag is interpreted as a number
+        tag = `${tag}${dic_index[tag]}`;
       }
       dict_keywords[tag] = data;
       keywords.push({
@@ -342,16 +547,22 @@ class BlueHeader {
       });
       ii += lkey;
     }
-    const dictTypes: ExtHeaderType[] = [
+    if (unsafeInt64Count) {
+      console.warn(
+        `${unsafeInt64Count} 64-bit integer keywords are too large for a JS number and were read as +/-Infinity.`,
+      );
+    }
+    const dictTypes: unknown[] = [
       'dict',
       'json',
-      {} as Record<string, never>,
+      {},
       'XMTable',
       'JSON',
       'DICT',
     ];
     const ext_header_type = this.options.ext_header_type;
 
+    // Added because {} === {} is `false` in JS
     if (
       typeof ext_header_type === 'object' &&
       ext_header_type !== null &&
@@ -360,7 +571,7 @@ class BlueHeader {
     ) {
       return dict_keywords;
     }
-    for (const k in dictTypes) {
+    for (let k = 0; k < dictTypes.length; k++) {
       if (dictTypes[k] === ext_header_type) {
         return dict_keywords;
       }
@@ -368,6 +579,12 @@ class BlueHeader {
     return keywords;
   }
 
+  /**
+   * Internal method to create typed array for the data based on the
+   * format extracted from the header.
+   *
+   * @private
+   */
   createArray(
     buf: BlueData | null,
     offset?: number,
@@ -377,43 +594,59 @@ class BlueHeader {
     if (TypedArray === undefined) {
       throw new Error(`unknown format ${this.format[1]}`);
     }
+    if (TypedArray === null) {
+      throw new Error(`format ${this.format} can't be loaded into an array`);
+    }
+    // backwards compatibility with some implementations of typed array
+    // requires this
     if (offset === undefined) {
       offset = 0;
     }
     if (length === undefined) {
       length =
-        (buf as { length?: number } | null)?.length ||
+        (buf as ArrayLike<number>).length ||
         (buf as ArrayBuffer).byteLength / BlueHeader._BPS[this.format[1]!]!;
     }
-    let result: BlueTypedArray;
-    if (buf) {
-      if (Array.isArray(buf) && Array.isArray(buf[0])) {
-        const flatBuf = ([] as unknown[]).concat.apply([], buf) as number[];
-        length = flatBuf.length * (buf[0] as unknown[]).length;
-        result = new TypedArray!(
-          flatBuf as unknown as ArrayBuffer,
-          offset,
-          length,
-        );
-      } else if (Array.isArray(buf) && ArrayBuffer.isView(buf[0] as unknown)) {
-        length = buf.length * (buf[0] as unknown as ArrayLike<unknown>).length;
-        result = new TypedArray!(length as unknown as ArrayBuffer);
-        for (let ii = 0; ii < buf.length; ++ii) {
-          (
-            result as unknown as { set(arr: unknown, offset: number): void }
-          ).set(buf[ii], ii * (buf[0] as unknown as ArrayLike<unknown>).length);
-        }
-      } else {
-        result = new TypedArray!(buf as ArrayBuffer, offset, length);
-      }
-    } else {
-      result = new TypedArray!(length as unknown as ArrayBuffer);
+    if (!buf) {
+      // no initial data
+      return new TypedArray(length);
     }
-    return result;
+    if (Array.isArray(buf) && Array.isArray(buf[0])) {
+      // Flatten 2-D array into 1-D, without apply or spread, which overflow
+      // the stack for large arrays
+      const rows = buf as ReadonlyArray<ArrayLike<number>>;
+      const flat: number[] = [];
+      for (let ii = 0; ii < rows.length; ii++) {
+        const row = rows[ii]!;
+        for (let jj = 0; jj < row.length; jj++) {
+          flat.push(row[jj]!);
+        }
+      }
+      return new TypedArray(flat);
+    }
+    if (Array.isArray(buf) && ArrayBuffer.isView(buf[0])) {
+      // Flatten 2-D array of TypedArrays
+      const rows = buf as ReadonlyArray<ArrayLike<number>>;
+      const rowLength = rows[0]!.length;
+      const result = new TypedArray(rows.length * rowLength);
+      for (let ii = 0; ii < rows.length; ++ii) {
+        result.set(rows[ii]!, ii * rowLength);
+      }
+      return result;
+    }
+    // basic 1-D array
+    return new TypedArray(buf as ArrayBuffer, offset, length);
   }
 }
 
+/**
+ * Reads Bluefiles from local files or URLs into BlueHeaders.
+ */
 class BlueFileReader extends BaseFileReader<BlueHeader, BlueHeaderOptions> {
+  /**
+   * @param options - options that affect how the bluefile is read; see
+   *   the BlueHeader constructor.
+   */
   constructor(options?: BlueHeaderOptions) {
     super(BlueHeader, options);
   }

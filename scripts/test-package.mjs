@@ -118,8 +118,15 @@ assert.equal(legacy.version, ${JSON.stringify(version)});
   const typeTest = (imports) => `${imports}
 const v: string = version;
 const bfr: BlueFileReader = new bluefile.BlueFileReader({ ext_header_type: 'list' });
+const xhr: XMLHttpRequest = bfr.read_http('x.tmp', (hdr, err) => {
+  if (hdr === null) {
+    const e: unknown = err;
+  }
+});
+xhr.abort();
 bfr.read(new Blob([]), (hdr) => {
   if (hdr === null) return;
+  const ext: [number, number] | null = hdr.pendingExtHeaderRange();
   const h: BlueHeader = hdr;
   const size: number = h.size;
   const name: string | undefined = h.file_name;
@@ -135,9 +142,12 @@ mem.setData(new Float32Array(4));
 mem.setData([[1, 2], [3, 4]]);
 mem.setData([new Float32Array(2), new Float32Array(2)]);
 mem.setData(new ArrayBuffer(8), 0, 8, true);
+// @ts-expect-error setData doesn't accept strings
+mem.setData('abc');
 // @ts-expect-error unknown ext_header_type
 new BlueHeader(null, { ext_header_type: 'xml' });
 
+const max: number = MatHeader.MAX_DENSE_ELEMENTS;
 const mfr: MatFileReader = new matfile.MatFileReader({ anything: true });
 mfr.read(new Blob([]), (hdr) => {
   if (hdr) {
@@ -145,6 +155,13 @@ mfr.read(new Blob([]), (hdr) => {
     const vn: string | undefined = m.versionName;
     // @ts-expect-error versionName may be undefined
     const vs: string = m.versionName;
+    const shape: number[] = m.dims;
+    const name: string = m.arrayName;
+    const n: number = m.size;
+    // @ts-expect-error dview is undefined after readheader()
+    const first: number = m.dview[0];
+    // @ts-expect-error dviewImag is only present for complex arrays
+    const imag: Float64Array = m.dviewImag;
   }
 });
 `;
@@ -159,7 +176,8 @@ type BlueFileReader = blue.BlueFileReader;
 type BlueHeader = blue.BlueHeader;
 const BlueHeader = blue.BlueHeader;
 type MatFileReader = mat.MatFileReader;
-type MatHeader = mat.MatHeader;`;
+type MatHeader = mat.MatHeader;
+const MatHeader = mat.MatHeader;`;
   writeFileSync(join(app, 'types-esm.mts'), typeTest(esmImports));
   writeFileSync(join(app, 'types-cjs.cts'), typeTest(cjsImports));
   writeFileSync(join(app, 'types-legacy.ts'), typeTest(esmImports));

@@ -52,6 +52,110 @@ function endianness(): 'LE' | 'BE' {
 }
 
 /**
+ * Clamp a 64-bit integer value to what a JS number can represent exactly,
+ * returning +/-Infinity when it doesn't fit. Callers that read many values
+ * count the infinite results and warn once, rather than once per value.
+ *
+ * @private
+ */
+function toSafeNumber(value: number): number {
+  const MAX_INT = 2 ** 53;
+  if (value >= MAX_INT || value <= -MAX_INT) {
+    return value > 0 ? Infinity : -Infinity;
+  }
+  return value;
+}
+
+/**
+ * Returns the 64-bit integer from the data buffer at
+ * the requested offset.
+ *
+ * @memberOf util
+ * @param dataView - Data buffer
+ * @param index - The byte offset into the data buffer
+ * @param littleEndian - The endianness of the data
+ * @returns The 64-bit integer from the `dataView`, or +/-Infinity if it
+ *   is too large for a JS number
+ */
+function getInt64(
+  dataView: DataView,
+  index: number,
+  littleEndian: boolean,
+): number {
+  const highIndex = littleEndian ? 4 : 0;
+  const lowIndex = littleEndian ? 0 : 4;
+  const high = dataView.getInt32(index + highIndex, littleEndian);
+  // The low word carries no sign
+  const low = dataView.getUint32(index + lowIndex, littleEndian);
+  return toSafeNumber(low + pow2(32) * high);
+}
+
+/**
+ * Returns the unsigned 64-bit integer from the data buffer at
+ * the requested offset.
+ *
+ * @memberOf util
+ * @param dataView - Data buffer
+ * @param index - The byte offset into the data buffer
+ * @param littleEndian - The endianness of the data
+ * @returns The unsigned 64-bit integer from the `dataView`, or Infinity if
+ *   it is too large for a JS number
+ */
+function getUint64(
+  dataView: DataView,
+  index: number,
+  littleEndian: boolean,
+): number {
+  const highIndex = littleEndian ? 4 : 0;
+  const lowIndex = littleEndian ? 0 : 4;
+  const high = dataView.getUint32(index + highIndex, littleEndian);
+  const low = dataView.getUint32(index + lowIndex, littleEndian);
+  return toSafeNumber(low + pow2(32) * high);
+}
+
+/**
+ * Copy `count` elements of `width` bytes each, starting at byte `offset`
+ * of `buf`, into a new ArrayBuffer with the byte order of every element
+ * reversed. Used to read data whose endianness differs from the host's.
+ *
+ * @memberOf util
+ * @param buf - Source buffer
+ * @param offset - Byte offset of the first element
+ * @param count - Number of elements
+ * @param width - Bytes per element (2, 4, or 8)
+ * @returns A new buffer holding the byte-swapped elements
+ */
+function swapBytes(
+  buf: ArrayBuffer,
+  offset: number,
+  count: number,
+  width: number,
+): ArrayBuffer {
+  const byteLength = count * width;
+  const src = new DataView(buf, offset, byteLength);
+  const out = new ArrayBuffer(byteLength);
+  const dst = new DataView(out);
+  // Reading little-endian and writing big-endian reverses each word's bytes
+  if (width === 2) {
+    for (let i = 0; i < byteLength; i += 2) {
+      dst.setUint16(i, src.getUint16(i, true), false);
+    }
+  } else if (width === 4) {
+    for (let i = 0; i < byteLength; i += 4) {
+      dst.setUint32(i, src.getUint32(i, true), false);
+    }
+  } else if (width === 8) {
+    for (let i = 0; i < byteLength; i += 8) {
+      dst.setUint32(i, src.getUint32(i + 4, true), false);
+      dst.setUint32(i + 4, src.getUint32(i, true), false);
+    }
+  } else {
+    throw new Error(`Cannot byte-swap ${width}-byte elements`);
+  }
+  return out;
+}
+
+/**
  * @deprecated since v0.1.4 in favor of Object.assign(target, source)
  */
 function update(
@@ -77,24 +181,6 @@ function update(
   return dst;
 }
 
-function getInt64(
-  dataView: DataView,
-  index: number,
-  littleEndian: boolean,
-): number {
-  const MAX_INT = 2 ** 53;
-  const [highIndex, lowIndex] = littleEndian ? [4, 0] : [0, 4];
-  const high = dataView.getInt32(index + highIndex, littleEndian);
-  const low = dataView.getInt32(index + lowIndex, littleEndian);
-  const rv = low + pow2(32) * high;
-  if (rv >= MAX_INT) {
-    console.warn('Int is bigger than JS can represent.');
-    return Infinity;
-  } else {
-    return rv;
-  }
-}
-
 function applySupportsTypedArray(): boolean {
   try {
     const uintbuf = new Uint8Array(new ArrayBuffer(4));
@@ -117,8 +203,12 @@ function applySupportsTypedArray(): boolean {
 
 let _applySupportsTypedArray: boolean | undefined;
 
-function ab2str(buf: ArrayBuffer, apply?: boolean): string {
-  const uintbuf = new Uint8Array(buf);
+// Bytes per String.fromCharCode.apply call; larger arguments can overflow
+// the stack.
+const AB2STR_CHUNK = 8192;
+
+function ab2str(buf: ArrayBuffer | ArrayLike<number>, apply?: boolean): string {
+  const uintbuf = new Uint8Array(buf as ArrayBuffer);
   if (typeof _applySupportsTypedArray === 'undefined') {
     if (apply !== undefined) {
       _applySupportsTypedArray = apply;
@@ -126,13 +216,20 @@ function ab2str(buf: ArrayBuffer, apply?: boolean): string {
       _applySupportsTypedArray = applySupportsTypedArray();
     }
   }
+  let result = '';
   if (_applySupportsTypedArray) {
-    return String.fromCharCode.apply(null, uintbuf as unknown as number[]);
+    for (let i = 0; i < uintbuf.length; i += AB2STR_CHUNK) {
+      result += String.fromCharCode.apply(
+        null,
+        uintbuf.subarray(i, i + AB2STR_CHUNK) as unknown as number[],
+      );
+    }
   } else {
-    return Array.from(uintbuf).reduce((prev, curr) => {
-      return prev + String.fromCharCode(curr);
-    }, '');
+    for (let i = 0; i < uintbuf.length; i++) {
+      result += String.fromCharCode(uintbuf[i]!);
+    }
   }
+  return result;
 }
 
 // Expose the internal flag for testing
@@ -197,8 +294,10 @@ export {
   applySupportsTypedArray,
   endianness,
   getInt64,
+  getUint64,
   parseURL,
   pow2,
   str2ab,
+  swapBytes,
   update,
 };

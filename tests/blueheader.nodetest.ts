@@ -1,15 +1,9 @@
-import { readFile } from 'node:fs/promises';
 import { BlueHeader } from '../src/bluefile';
-
-const DATA_DIR = './tests/dat';
+import { bluefileToBigEndian, readArrayBuffer } from './helpers';
 
 describe('BlueHeader', () => {
   it('should load keywords correctly from buffer', async () => {
-    const data = await readFile(`${DATA_DIR}/keyword_test_file.tmp`);
-    const buf = data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    );
+    const buf = await readArrayBuffer('keyword_test_file.tmp');
     const hdr = new BlueHeader(buf, {});
     expect(hdr.type).to.equal(1000);
     expect(hdr.format).to.equal('SB');
@@ -19,7 +13,7 @@ describe('BlueHeader', () => {
     expect(hdr.data_start).to.equal(512);
     expect(hdr.data_size).to.equal(0);
 
-    const keywords: Record<string, unknown> = {
+    const keywords = {
       B_TEST: 123,
       I_TEST: 1337,
       L_TEST: 113355,
@@ -32,17 +26,11 @@ describe('BlueHeader', () => {
       STRING_TEST2: 'Goodbye World',
     };
     for (const prop in keywords) {
-      expect((hdr.ext_header as Record<string, unknown>)[prop]).to.equal(
-        keywords[prop],
-      );
+      expect(hdr.ext_header[prop]).to.equal(keywords[prop]);
     }
   });
   it('should load type 1000 SD data correctly from buffer', async () => {
-    const data = await readFile(`${DATA_DIR}/sin.tmp`);
-    const buf = data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    );
+    const buf = await readArrayBuffer('sin.tmp');
     const hdr = new BlueHeader(buf);
     expect(hdr.type).to.equal(1000);
     expect(hdr.format).to.equal('SD');
@@ -53,11 +41,7 @@ describe('BlueHeader', () => {
     expect(hdr.data_size).to.equal(32768);
   });
   it('should load type 2000 SD data correctly from buffer', async () => {
-    const data = await readFile(`${DATA_DIR}/penny.prm`);
-    const buf = data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    );
+    const buf = await readArrayBuffer('penny.prm');
     const hdr = new BlueHeader(buf);
     expect(hdr.type).to.equal(2000);
     expect(hdr.format).to.equal('SD');
@@ -68,14 +52,10 @@ describe('BlueHeader', () => {
     expect(hdr.data_size).to.equal(131072);
   });
   it('should parse scalar packed data from buffer', async () => {
-    const data = await readFile(`${DATA_DIR}/scalarpacked.tmp`);
-    const buf = data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    );
+    const buf = await readArrayBuffer('scalarpacked.tmp');
     const hdr = new BlueHeader(buf);
     expect(hdr.buf.byteLength).to.eql(1024);
-    expect(hdr.dview.length).to.eql(8192);
+    expect(hdr.dview.length).to.eql(1024);
     expect(hdr.version).to.eql('BLUE');
     expect(hdr.headrep).to.eql('EEEI');
     expect(hdr.datarep).to.eql('EEEI');
@@ -88,7 +68,7 @@ describe('BlueHeader', () => {
     expect(hdr.bpa).to.eql(0.125);
     expect(hdr.ape).to.eql(1);
     expect(hdr.bpe).to.eql(0.125);
-    expect(hdr.size).to.eql(8192);
+    expect(hdr.size).to.eql(1024);
     expect(hdr.xstart).to.eql(0.0);
     expect(hdr.xdelta).to.eql(1.0);
     expect(hdr.xunits).to.eql(1);
@@ -98,37 +78,11 @@ describe('BlueHeader', () => {
     expect(hdr.yunits).to.eql(0);
     expect(hdr.data_start).to.eql(512.0);
     expect(hdr.data_size).to.eql(128);
-    expect((hdr.dview as import('../src/bitarray').default).getBit(0)).to.eql(
-      0,
-    );
-    expect((hdr.dview as import('../src/bitarray').default).getBit(1)).to.eql(
-      1,
-    );
-    expect((hdr.dview as import('../src/bitarray').default).getBit(2)).to.eql(
-      0,
-    );
-    expect((hdr.dview as import('../src/bitarray').default).getBit(3)).to.eql(
-      0,
-    );
-    expect((hdr.dview as import('../src/bitarray').default).getBit(4)).to.eql(
-      0,
-    );
-    expect((hdr.dview as import('../src/bitarray').default).getBit(5)).to.eql(
-      0,
-    );
-    expect((hdr.dview as import('../src/bitarray').default).getBit(6)).to.eql(
-      1,
-    );
-    expect((hdr.dview as import('../src/bitarray').default).getBit(7)).to.eql(
-      0,
-    );
+    // First data byte (at data_start) is 0b11000111
+    expect(hdr.dview.subarray(0, 8)).to.eql([1, 1, 0, 0, 0, 1, 1, 1]);
   });
   it('should parse complex float data from buffer', async () => {
-    const data = await readFile(`${DATA_DIR}/pulse_cx.tmp`);
-    const buf = data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    );
+    const buf = await readArrayBuffer('pulse_cx.tmp');
     const hdr = new BlueHeader(buf);
     expect(hdr.buf.byteLength).to.equal(131584);
     expect(hdr.dview.length).to.equal(400);
@@ -156,11 +110,7 @@ describe('BlueHeader', () => {
     expect(hdr.data_size).to.equal(1600);
   });
   it('should parse bluefile int data from buffer', async () => {
-    const data = await readFile(`${DATA_DIR}/ramp.tmp`);
-    const buf = data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    );
+    const buf = await readArrayBuffer('ramp.tmp');
     const hdr = new BlueHeader(buf);
     expect(hdr.buf.byteLength).to.equal(2560);
     expect(hdr.dview.length).to.equal(1024);
@@ -186,11 +136,155 @@ describe('BlueHeader', () => {
     expect(hdr.yunits).to.equal(0);
     expect(hdr.data_start).to.equal(512.0);
     expect(hdr.data_size).to.equal(2048);
-    expect((hdr.dview as Int16Array)[0]).to.equal(0);
-    expect((hdr.dview as Int16Array)[1]).to.equal(1);
-    expect((hdr.dview as Int16Array)[2]).to.equal(2);
-    expect((hdr.dview as Int16Array)[1021]).to.equal(1021);
-    expect((hdr.dview as Int16Array)[1022]).to.equal(1022);
-    expect((hdr.dview as Int16Array)[1023]).to.equal(1023);
+    expect(hdr.dview[0]).to.equal(0);
+    expect(hdr.dview[1]).to.equal(1);
+    expect(hdr.dview[2]).to.equal(2);
+    expect(hdr.dview[1021]).to.equal(1021);
+    expect(hdr.dview[1022]).to.equal(1022);
+    expect(hdr.dview[1023]).to.equal(1023);
+  });
+});
+
+describe('BlueHeader corrupt keywords', () => {
+  // keyword_test_file.tmp is EEEI with its extended header at byte 512
+  const withKeywordLength = async (index: number, lkey: number) => {
+    const buf = await readArrayBuffer('keyword_test_file.tmp');
+    const dv = new DataView(buf);
+    let offset = 512;
+    for (let ii = 0; ii < index; ii++) {
+      offset += dv.getUint32(offset, true);
+    }
+    dv.setUint32(offset, lkey, true);
+    return buf;
+  };
+
+  it('should stop at a zero keyword length instead of looping forever', async () => {
+    const hdr = new BlueHeader(await withKeywordLength(0, 0));
+    expect(hdr.ext_header).to.eql({});
+  });
+
+  it('should stop at a keyword length past the extended header', async () => {
+    const hdr = new BlueHeader(await withKeywordLength(0, 0xffffffff));
+    expect(hdr.ext_header).to.eql({});
+  });
+
+  it('should keep the keywords before a corrupt one', async () => {
+    const hdr = new BlueHeader(await withKeywordLength(1, 0), {
+      ext_header_type: 'list',
+    });
+    expect(hdr.ext_header).to.eql([{ tag: 'B_TEST', value: 123 }]);
+  });
+});
+
+describe('BlueHeader.setData with large 2-D arrays', () => {
+  it('should flatten more rows than apply() accepts as arguments', () => {
+    const rows = 500000;
+    const data: number[][] = [];
+    for (let ii = 0; ii < rows; ii++) {
+      data.push([ii, -ii]);
+    }
+    const hdr = new BlueHeader(null);
+    hdr.format = 'SF';
+    hdr.class = 2;
+    hdr.subsize = 2;
+    hdr.setData(data);
+    expect(hdr.dview).to.be.instanceOf(Float32Array);
+    expect(hdr.dview!.length).to.equal(rows * 2);
+    expect(hdr.size).to.equal(rows);
+    expect(hdr.dview![2 * 1234]).to.equal(1234);
+    expect(hdr.dview![2 * 1234 + 1]).to.equal(-1234);
+  });
+});
+
+describe('BlueHeader big-endian', () => {
+  const FIXTURES = [
+    'sin.tmp',
+    'ramp.tmp',
+    'pulse_cx.tmp',
+    'penny.prm',
+    'keyword_test_file.tmp',
+    'lots_of_keywords.tmp',
+    'scalarpacked.tmp',
+  ];
+  const VARIANTS = [
+    { headrep: 'IEEE', datarep: 'EEEI', header: true, data: false },
+    { headrep: 'EEEI', datarep: 'IEEE', header: false, data: true },
+    { headrep: 'IEEE', datarep: 'IEEE', header: true, data: true },
+  ];
+  // Everything except the fields that describe byte order
+  const fields = (hdr) => {
+    // eslint-disable-next-line no-unused-vars
+    const { buf, dview, headrep, datarep, littleEndianData, ...rest } = hdr;
+    return rest;
+  };
+  const values = (dview) =>
+    dview.getBit ? dview.subarray() : Array.from(dview);
+
+  for (const name of FIXTURES) {
+    for (const variant of VARIANTS) {
+      it(`should parse ${name} with headrep ${variant.headrep} and datarep ${variant.datarep}`, async () => {
+        const buf = await readArrayBuffer(name);
+        const expected = new BlueHeader(buf);
+        const hdr = new BlueHeader(bluefileToBigEndian(buf, variant));
+        expect(hdr.headrep).to.equal(variant.headrep);
+        expect(hdr.datarep).to.equal(variant.datarep);
+        expect(fields(hdr)).to.eql(fields(expected));
+        expect(values(hdr.dview)).to.eql(values(expected.dview));
+      });
+    }
+  }
+
+  it('should view host-order data in place and copy swapped data', async () => {
+    const buf = await readArrayBuffer('sin.tmp');
+    expect(new BlueHeader(buf).dview.buffer).to.equal(buf);
+    const swapped = bluefileToBigEndian(buf);
+    expect(new BlueHeader(swapped).dview.buffer).to.not.equal(swapped);
+  });
+
+  it('should honor an explicit zero offset', () => {
+    const hdr = new BlueHeader(null);
+    hdr.format = 'SI';
+    hdr.class = 1;
+    const buf = new Uint8Array([0, 1, 0, 2]).buffer;
+    hdr.setData(buf, 0, 2, false);
+    expect(Array.from(hdr.dview)).to.eql([1]);
+
+    const native = new Uint8Array([1, 0, 2, 0]).buffer;
+    hdr.setData(native, 0, 4, true);
+    expect(Array.from(hdr.dview)).to.eql([1, 2]);
+    expect(hdr.dview.buffer).to.equal(native);
+  });
+
+  it('should byte-swap a whole other-order buffer', () => {
+    const hdr = new BlueHeader(null);
+    hdr.format = 'SI';
+    hdr.class = 1;
+    hdr.setData(
+      new Uint8Array([0, 1, 0, 2]).buffer,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(Array.from(hdr.dview)).to.eql([1, 2]);
+  });
+
+  it('should not expose packed-bit padding as samples', async () => {
+    const buf = await readArrayBuffer('scalarpacked.tmp');
+    // Declare 9 bits of data: one byte plus one bit of the next
+    new DataView(buf).setFloat64(40, 9 / 8, true);
+    const hdr = new BlueHeader(buf);
+    expect(hdr.dview.length).to.equal(9);
+    expect(hdr.size).to.equal(9);
+    expect(hdr.dview.subarray()).to.have.length(9);
+    expect(hdr.dview[9]).to.be.undefined;
+  });
+
+  it('should support big-endian data on header-only reads', async () => {
+    const buf = await readArrayBuffer('sin.tmp');
+    const hdr = new BlueHeader(bluefileToBigEndian(buf).slice(0, 512), {
+      header_only: true,
+    });
+    expect(hdr.size).to.equal(4096);
+    expect(hdr.dview).to.be.undefined;
   });
 });

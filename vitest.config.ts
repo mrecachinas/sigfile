@@ -15,7 +15,9 @@ export default defineConfig({
     ],
     environment: 'node',
     globals: true,
-    globalSetup: './tests/browser-setup.ts',
+    globalSetup: './tests/http-server-setup.ts',
+    // Same origin as the test server, so relative URLs resolve against it
+    environmentOptions: { jsdom: { url: 'http://127.0.0.1:3000/' } },
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
