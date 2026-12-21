@@ -153,11 +153,15 @@ function applySupportsTypedArray() {
  */
 function ab2str(buf) {
   const uintbuf = new Uint8Array(buf);
-  // Limit the number of arguments passed to fromCharCode.
+  // Chunk to stay under engine argument limits. apply() takes the typed
+  // array directly; spreading it goes through the much slower iterator.
   const CHUNK_SIZE = 8192;
   let result = '';
   for (let i = 0; i < uintbuf.length; i += CHUNK_SIZE) {
-    result += String.fromCharCode(...uintbuf.subarray(i, i + CHUNK_SIZE));
+    result += String.fromCharCode.apply(
+      null,
+      uintbuf.subarray(i, i + CHUNK_SIZE),
+    );
   }
   return result;
 }

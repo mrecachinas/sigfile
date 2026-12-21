@@ -119,6 +119,7 @@
     "prettier": "npx prettier --ignore-path .gitignore --write \"**/*{.js,.mjs,.css,.json}\"",
     "prettier:check": "npx prettier --check --ignore-path .gitignore \"**/*{.js,.mjs,.css,.json}\"",
     "test": "vitest run",
+    "bench": "vitest bench --run benchmarks/",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc",
     "bench": "vitest bench --run benchmarks/"
