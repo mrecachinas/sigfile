@@ -127,6 +127,10 @@ describe('getInt64', () => {
 });
 
 describe('applySupportsTypedArray', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("should return false if doesn't support", () => {
     vi.spyOn(String.fromCharCode, 'apply').mockImplementation(() => false);
     const result = applySupportsTypedArray();
