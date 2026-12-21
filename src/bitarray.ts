@@ -74,7 +74,12 @@ class BitArray {
    * @private
    */
   static _isIndex(prop: string | symbol): prop is string {
-    return typeof prop === 'string' && /^(0|[1-9]\d*)$/.test(prop);
+    if (typeof prop !== 'string') {
+      return false;
+    }
+    // Most named properties start with a non-digit; skip the regex for them
+    const c = prop.charCodeAt(0);
+    return c >= 48 && c <= 57 && /^(0|[1-9]\d*)$/.test(prop);
   }
 
   /**
