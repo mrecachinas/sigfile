@@ -29,6 +29,14 @@ describe('BlueHeader', () => {
       expect(hdr.ext_header[prop]).to.equal(keywords[prop]);
     }
   });
+  it('should give an empty dview when the file ends where its data starts', async () => {
+    const buf = (await readArrayBuffer('sin.tmp')).slice(0, 512);
+    new DataView(buf).setFloat64(40, 0, true); // data_size
+    const hdr = new BlueHeader(buf);
+    expect(hdr.dview).to.be.instanceOf(Float64Array);
+    expect(hdr.dview.length).to.equal(0);
+    expect(hdr.size).to.equal(0);
+  });
   it('should load type 1000 SD data correctly from buffer', async () => {
     const buf = await readArrayBuffer('sin.tmp');
     const hdr = new BlueHeader(buf);

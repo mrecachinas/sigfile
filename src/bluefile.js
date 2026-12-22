@@ -386,17 +386,13 @@ class BlueHeader {
       throw `Not supported ${BlueHeader.ARRAY_BUFFER_ENDIANNESS} ${littleEndian}`;
     }
     if (buf) {
-      if (offset && data_end && offset < buf.byteLength) {
+      if (offset && data_end) {
         const length = (data_end - offset) / this.bps;
         this.dview = this.createArray(buf, offset, length);
-        this.size = this.dview.length / (this.spa * this.ape);
-      } else if (!offset) {
-        this.dview = this.createArray(buf);
-        this.size = this.dview.length / (this.spa * this.ape);
       } else {
-        // Header-only read: the data isn't in buf, so derive size from the header
-        this.size = this.data_size / this.bpe;
+        this.dview = this.createArray(buf);
       }
+      this.size = this.dview.length / (this.spa * this.ape);
     } else {
       this.dview = this.createArray(null, null, this.size);
     }
