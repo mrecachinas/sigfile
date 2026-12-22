@@ -93,6 +93,38 @@ function update(dst, src) {
 }
 
 /**
+ * Whether `buf` is an ArrayBuffer or SharedArrayBuffer. Doesn't use
+ * instanceof, which fails for buffers from another realm (iframes, jsdom).
+ *
+ * @private
+ * @param {*} buf
+ * @returns {boolean}
+ */
+function isArrayBuffer(buf) {
+  const type = Object.prototype.toString.call(buf);
+  return (
+    type === '[object ArrayBuffer]' || type === '[object SharedArrayBuffer]'
+  );
+}
+
+/**
+ * Clamp a 64-bit integer value to what a JS number can represent exactly,
+ * returning +/-Infinity when it doesn't fit. Callers that read many values
+ * count the infinite results and warn once, rather than once per value.
+ *
+ * @private
+ * @param {number} value
+ * @returns {number}
+ */
+function toSafeNumber(value) {
+  const MAX_INT = Math.pow(2, 53);
+  if (value >= MAX_INT || value <= -MAX_INT) {
+    return value > 0 ? Infinity : -Infinity;
+  }
+  return value;
+}
+
+/**
  * Returns the 64-bit integer from the data buffer at
  * the requested offset.
  *
@@ -103,77 +135,87 @@ function update(dst, src) {
  * @returns {number} The 64-bit integer from the `dataView`
  */
 function getInt64(dataView, index, littleEndian) {
-  const MAX_INT = Math.pow(2, 53);
   const [highIndex, lowIndex] = littleEndian ? [4, 0] : [0, 4];
   const high = dataView.getInt32(index + highIndex, littleEndian);
-  const low = dataView.getInt32(index + lowIndex, littleEndian);
-  const rv = low + pow2(32) * high;
-  if (rv >= MAX_INT) {
-    console.warn('Int is bigger than JS can represent.');
-    return Infinity;
-  } else {
-    return rv;
-  }
+  const low = dataView.getUint32(index + lowIndex, littleEndian);
+  return toSafeNumber(low + pow2(32) * high);
 }
 
 /**
- * Determine whether `String.fromCharCode.apply` supports
- * typed arrays as input.
- *
- * @example
- * // returns true
- * applySupportsTypedArray()
+ * Returns the unsigned 64-bit integer from the data buffer at
+ * the requested offset.
  *
  * @memberOf util
- * @returns {boolean} Whether `String.fromCharCode.apply` supports typed arrays
+ * @param {DataView} dataView - Data buffer
+ * @param {number} index - The byte offset into the data buffer
+ * @param {boolean} littleEndian - The endianness of the data
+ * @returns {number} The unsigned 64-bit integer from the `dataView`
  */
-function applySupportsTypedArray() {
-  try {
-    const uintbuf = new Uint8Array(new ArrayBuffer(4));
-    uintbuf[0] = 66;
-    uintbuf[1] = 76;
-    uintbuf[2] = 85;
-    uintbuf[3] = 69;
-    const test = String.fromCharCode.apply(null, uintbuf);
-    if (test !== 'BLUE') {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-  return true;
+function getUint64(dataView, index, littleEndian) {
+  const [highIndex, lowIndex] = littleEndian ? [4, 0] : [0, 4];
+  const high = dataView.getUint32(index + highIndex, littleEndian);
+  const low = dataView.getUint32(index + lowIndex, littleEndian);
+  return toSafeNumber(low + pow2(32) * high);
 }
 
 /**
- * Convert an ArrayBuffer to a string
+ * Copy `count` elements of `width` bytes each, starting at byte `offset`
+ * of `buf`, into a new ArrayBuffer with the byte order of every element
+ * reversed. Used to read data whose endianness differs from the host's.
+ *
+ * @memberOf util
+ * @param {ArrayBuffer} buf - Source buffer
+ * @param {number} offset - Byte offset of the first element
+ * @param {number} count - Number of elements; a partial element is dropped,
+ *   as typed array constructors do
+ * @param {number} width - Bytes per element (2, 4, or 8)
+ * @returns {ArrayBuffer} A new buffer holding the byte-swapped elements
+ */
+function swapBytes(buf, offset, count, width) {
+  const byteLength = Math.floor(count) * width;
+  const src = new DataView(buf, offset, byteLength);
+  const out = new ArrayBuffer(byteLength);
+  const dst = new DataView(out);
+  // Reading little-endian and writing big-endian reverses each word's bytes
+  if (width === 2) {
+    for (let i = 0; i < byteLength; i += 2) {
+      dst.setUint16(i, src.getUint16(i, true), false);
+    }
+  } else if (width === 4) {
+    for (let i = 0; i < byteLength; i += 4) {
+      dst.setUint32(i, src.getUint32(i, true), false);
+    }
+  } else if (width === 8) {
+    for (let i = 0; i < byteLength; i += 8) {
+      dst.setUint32(i, src.getUint32(i + 4, true), false);
+      dst.setUint32(i + 4, src.getUint32(i, true), false);
+    }
+  } else {
+    throw new Error(`Cannot byte-swap ${width}-byte elements`);
+  }
+  return out;
+}
+
+/**
+ * Convert a buffer to a string by mapping each byte to the same code unit.
  *
  * @memberOf util
  * @param   {ArrayBuffer | Array} buf - Data buffer
- * @param   {boolean} [apply=undefined] - whether or not apply supports typed arrays
  * @returns {string} The string representation of the data buffer
  */
-function ab2str(buf, apply) {
+function ab2str(buf) {
   const uintbuf = new Uint8Array(buf);
-  // Set `_applySupportsTypedArray` as static variable
-  if (typeof ab2str._applySupportsTypedArray == 'undefined') {
-    // It has not... perform the initialization
-    if (apply !== undefined) {
-      ab2str._applySupportsTypedArray = apply;
-    } else {
-      ab2str._applySupportsTypedArray = applySupportsTypedArray();
-    }
+  // Chunk to stay under engine argument limits. apply() takes the typed
+  // array directly; spreading it goes through the much slower iterator.
+  const CHUNK_SIZE = 8192;
+  let result = '';
+  for (let i = 0; i < uintbuf.length; i += CHUNK_SIZE) {
+    result += String.fromCharCode.apply(
+      null,
+      uintbuf.subarray(i, i + CHUNK_SIZE),
+    );
   }
-  // Firefox 3.6 nor iOS devices can use ArrayBuffers with .apply
-  // the maximum size of uintbuf will be limited by the stack size
-  // https://stackoverflow.com/questions/49123222/converting-array-buffer-to-string-maximum-call-stack-size-exceeded
-  // so we may want to convert to TextDecoder or some other method down the road
-  if (ab2str._applySupportsTypedArray) {
-    return String.fromCharCode.apply(null, uintbuf);
-  } else {
-    return uintbuf.reduce((prev, curr) => {
-      return prev + String.fromCharCode(curr);
-    }, '');
-  }
+  return result;
 }
 
 /**
@@ -243,10 +285,12 @@ function parseURL(url) {
 }
 
 export {
-  applySupportsTypedArray,
   endianness,
   update,
   getInt64,
+  getUint64,
+  swapBytes,
+  isArrayBuffer,
   ab2str,
   str2ab,
   pow2,

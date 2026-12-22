@@ -1,3 +1,20 @@
+import { isArrayBuffer } from './util';
+
+// Bits are stored MSB first. idx / 8 rather than idx >> 3, which overflows
+// for indices past 2^31.
+function readBit(u8, idx) {
+  return (u8[Math.floor(idx / 8)] >> (7 - (idx & 7))) & 1;
+}
+
+function writeBit(u8, idx, val) {
+  const mask = 0x80 >> (idx & 7);
+  if (val) {
+    u8[Math.floor(idx / 8)] |= mask;
+  } else {
+    u8[Math.floor(idx / 8)] &= ~mask;
+  }
+}
+
 /**
  * BitArray class implementing the JS `TypedArray` interface
  * for a binary array.
@@ -16,37 +33,75 @@ class BitArray {
    * const u8_arr = new Uint8Array([255, 230]);
    * const arr = new BitArray(u8_arr.buffer);
    *
+   * @example <caption>Viewing part of an ArrayBuffer, like a typed array</caption>
+   * // 16 bits starting at byte 512
+   * const arr = new BitArray(buffer, 512, 16);
+   *
    * @memberOf BitArray
-   * @param {ArrayBuffer|number} buf - Either an existing buffer containing data
-   *                                   or a number indicating the size of the BitArray
+   * @param {ArrayBuffer|ArrayLike<number>|number} buf - Either an existing
+   *   buffer containing data, an array of bytes to copy, or a number
+   *   indicating the size of the BitArray, a non-negative integer
+   * @param {number} [byteOffset=0] - Byte offset into `buf` where the bits
+   *   start. Like typed arrays, only an ArrayBuffer uses the range.
+   * @param {number} [length] - Number of bits; defaults to the rest of `buf`
    * @returns {BitArray}
    */
-  constructor(buf) {
-    if (!(buf instanceof ArrayBuffer) && typeof buf === 'number') {
-      this.buffer = new ArrayBuffer(buf / 8);
+  constructor(buf, byteOffset, length) {
+    if (typeof buf === 'number') {
+      if (!Number.isSafeInteger(buf) || buf < 0) {
+        throw new RangeError(
+          'BitArray length must be a non-negative safe integer',
+        );
+      }
+      this.buffer = new ArrayBuffer(Math.ceil(buf / 8));
       this.u8 = new Uint8Array(this.buffer);
-    } else {
+      this._length = buf;
+    } else if (isArrayBuffer(buf)) {
       this.buffer = buf;
+      this.u8 =
+        length === undefined
+          ? new Uint8Array(buf, byteOffset || 0)
+          : new Uint8Array(buf, byteOffset || 0, Math.ceil(length / 8));
+      // The last byte may hold padding past `length`; it isn't data
+      this._length = length === undefined ? this.u8.byteLength * 8 : length;
+    } else {
       this.u8 = new Uint8Array(buf);
+      this.buffer = this.u8.buffer;
+      this._length = this.u8.byteLength * 8;
     }
     return new Proxy(this, {
       get(obj, prop) {
-        if (!obj[prop]) {
-          return obj.getBit(prop);
-        } else {
-          return obj[prop];
+        if (BitArray._isIndex(prop)) {
+          return obj.getBit(Number(prop));
         }
+        return obj[prop];
       },
       set(obj, prop, value) {
-        const propInt = parseInt(prop);
-        if (isNaN(propInt)) {
-          return false;
+        if (BitArray._isIndex(prop)) {
+          obj.setBit(Number(prop), value);
         } else {
-          obj.setBit(prop, value);
-          return true;
+          obj[prop] = value;
         }
+        return true;
       },
     });
+  }
+
+  /**
+   * Whether a property key is a canonical array index, like '0' or '12'.
+   *
+   * @private
+   * @memberOf BitArray
+   * @param {string|symbol} prop
+   * @returns {boolean}
+   */
+  static _isIndex(prop) {
+    if (typeof prop !== 'string') {
+      return false;
+    }
+    // Most named properties start with a non-digit; skip the regex for them
+    const c = prop.charCodeAt(0);
+    return c >= 48 && c <= 57 && /^(0|[1-9]\d*)$/.test(prop);
   }
 
   /**
@@ -77,12 +132,14 @@ class BitArray {
    *
    * @memberOf BitArray
    * @param {number} idx - Bit index
-   * @returns {number} 0 or 1 depending on if bit at `idx` is set
+   * @returns {number|undefined} 0 or 1 depending on if bit at `idx` is
+   *   set, or undefined if `idx` is out of range
    */
   getBit(idx) {
-    const v = this.u8[idx >> 3];
-    const off = idx & 0x7;
-    return (v >> (7 - off)) & 1;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= this._length) {
+      return undefined;
+    }
+    return readBit(this.u8, idx);
   }
 
   /**
@@ -98,14 +155,14 @@ class BitArray {
    * @returns {number} The size of `BitArray` in number of bits
    */
   get length() {
-    return this.u8.byteLength * 8;
+    return this._length;
   }
 
   /**
    * Set the bit at bit index `idx`
    *
    * Note: Non-zero `val` will set the bit to 1. 0 or undefined
-   * `val` will set the bit to 0.
+   * `val` will set the bit to 0. Indices outside the array are ignored.
    *
    * @example <caption>Set the bit at index 0 to 1</caption>
    * const u8_arr = new Uint8Array([255, 0]);
@@ -117,12 +174,10 @@ class BitArray {
    * @param {number?} val Value of bit to set (0 or 1)
    */
   setBit(idx, val) {
-    const off = idx & 0x7;
-    if (val) {
-      this.u8[idx >> 3] |= 0x80 >> off;
-    } else {
-      this.u8[idx >> 3] &= ~(0x80 >> off);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= this._length) {
+      return;
     }
+    writeBit(this.u8, idx, val);
   }
 
   /**
@@ -138,9 +193,11 @@ class BitArray {
   setArray(array) {
     // Iterate over `array.length` in case `.forEach`
     // hasn't been defined for `array`'s type
-    const len = array.length;
+    const len = Math.min(array.length, this.length);
+    // `this` is the Proxy, so read u8 once instead of once per bit
+    const u8 = this.u8;
     for (let i = 0; i < len; i++) {
-      this.setBit(i, array[i]);
+      writeBit(u8, i, array[i]);
     }
   }
 
@@ -162,13 +219,14 @@ class BitArray {
    * @returns {number[]} Binary array in [`start`, `stop`)
    */
   subarray(start, stop) {
-    let sub = [];
-    start = start || 0;
-    start = start < 0 ? 0 : start;
-    stop = stop || this.length;
-    stop = stop > this.length ? this.length : stop;
+    const sub = [];
+    const length = this.length;
+    start = Math.max(Math.trunc(start) || 0, 0);
+    stop = stop == null ? length : Math.min(Math.trunc(stop) || 0, length);
+    // `this` is the Proxy, so read u8 once instead of once per bit
+    const u8 = this.u8;
     for (let i = start; i < stop; i++) {
-      sub.push(this.getBit(i));
+      sub.push(readBit(u8, i));
     }
     return sub;
   }

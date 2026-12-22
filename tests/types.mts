@@ -21,6 +21,14 @@ const xhr: XMLHttpRequest = bfr.read_http("x.tmp", (hdr, err) => {
 });
 xhr.abort();
 
+const samples = new BlueHeader(null).dview;
+if (samples && "getBit" in samples) {
+  const bit: 0 | 1 | undefined = samples.getBit(0);
+  const indexedBit: 0 | 1 | undefined = samples[0];
+  // @ts-expect-error packed bit reads can be out of bounds
+  const requiredBit: 0 | 1 = samples[0];
+}
+
 const mfr: MatFileReader = new matfile.MatFileReader();
 mfr.read(new Blob([]), (hdr) => {
   if (hdr) {
@@ -30,6 +38,12 @@ mfr.read(new Blob([]), (hdr) => {
     const n: number = m.size;
     // @ts-expect-error dview is undefined after readheader()
     const first: number = m.dview[0];
+    const shape: number[] = m.dims;
+    const name: string = m.arrayName;
+    if (m.complex) {
+      // @ts-expect-error dviewImag is only present for complex arrays
+      const imag: Float64Array = m.dviewImag;
+    }
   }
 });
 

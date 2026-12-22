@@ -1,7 +1,8 @@
 import {
   update,
-  applySupportsTypedArray,
   getInt64,
+  getUint64,
+  swapBytes,
   ab2str,
   str2ab,
   pow2,
@@ -126,18 +127,58 @@ describe('getInt64', () => {
   });
 });
 
-describe('applySupportsTypedArray', () => {
-  it("should return false if doesn't support", () => {
-    vi.spyOn(String.fromCharCode, 'apply').mockImplementation(() => false);
-    const result = applySupportsTypedArray();
-    expect(result).to.be.false;
+describe('64-bit integers', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
-  it('should return false if error thrown', () => {
-    vi.spyOn(String.fromCharCode, 'apply').mockImplementation(() => {
-      throw 'test';
+  const view = (value, littleEndian) => {
+    const dv = new DataView(new ArrayBuffer(8));
+    dv.setBigInt64(0, BigInt(value), littleEndian);
+    return dv;
+  };
+  for (const littleEndian of [true, false]) {
+    it(`getInt64 should read values whose low word has the top bit set (${littleEndian ? 'LE' : 'BE'})`, () => {
+      expect(getInt64(view(-1, littleEndian), 0, littleEndian)).to.equal(-1);
+      expect(
+        getInt64(view(0xffffffff, littleEndian), 0, littleEndian),
+      ).to.equal(0xffffffff);
+      expect(
+        getInt64(view(-(2 ** 40) - 1, littleEndian), 0, littleEndian),
+      ).to.equal(-(2 ** 40) - 1);
     });
-    const result = applySupportsTypedArray();
-    expect(result).to.be.false;
+    it(`getUint64 should read unsigned values (${littleEndian ? 'LE' : 'BE'})`, () => {
+      const dv = new DataView(new ArrayBuffer(8));
+      dv.setBigUint64(0, 2n ** 32n + 5n, littleEndian);
+      expect(getUint64(dv, 0, littleEndian)).to.equal(2 ** 32 + 5);
+      dv.setBigUint64(0, 2n ** 63n, littleEndian);
+      expect(getUint64(dv, 0, littleEndian)).to.equal(Infinity);
+    });
+  }
+  it('getInt64 should return -Infinity below -2^53', () => {
+    expect(getInt64(view(-(2 ** 53), true), 0, true)).to.equal(-Infinity);
+  });
+});
+
+describe('swapBytes', () => {
+  it('should reverse the bytes of each element into a new buffer', () => {
+    const src = new Uint8Array([9, 1, 2, 3, 4, 5, 6, 7, 8]).buffer;
+    expect(Array.from(new Uint8Array(swapBytes(src, 1, 2, 4)))).to.eql([
+      4, 3, 2, 1, 8, 7, 6, 5,
+    ]);
+    expect(Array.from(new Uint8Array(swapBytes(src, 1, 4, 2)))).to.eql([
+      2, 1, 4, 3, 6, 5, 8, 7,
+    ]);
+    expect(Array.from(new Uint8Array(src))).to.eql([9, 1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+  it('should reject unsupported widths', () => {
+    expect(() => swapBytes(new ArrayBuffer(3), 0, 1, 3)).to.throw(/3-byte/);
+  });
+  it('should round-trip doubles', () => {
+    const values = new Float64Array([Math.PI, -0.5, 1e300]);
+    const dv = new DataView(swapBytes(values.buffer, 0, 3, 8));
+    expect([0, 8, 16].map((i) => dv.getFloat64(i, false))).to.eql(
+      Array.from(values),
+    );
   });
 });
 
@@ -150,46 +191,13 @@ describe('ab2str', () => {
     expect(ab2str(str2ab('abcd'))).to.eql('a\u0000b\u0000c\u0000d\u0000');
   });
 
-  it('should convert with apply', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    const result = ab2str(buf);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with apply with true', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    const result = ab2str(buf, true);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with apply as false', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    ab2str._applySupportsTypedArray = false;
-    const result = ab2str(buf, false);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with undefined _applySupportsTypedArray', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    ab2str._applySupportsTypedArray = undefined;
-    const result = ab2str(buf, false);
-    expect(result).to.eql('abc');
+  it('should map every byte to the matching code unit across a large buffer', () => {
+    const bytes = Uint8Array.from({ length: 65537 }, (_, i) => i % 256);
+    const result = ab2str(bytes.buffer);
+    expect(result.charCodeAt(0x80)).to.eql(0x80);
+    expect(result).to.eql(
+      Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''),
+    );
   });
 });
 

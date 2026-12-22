@@ -24,7 +24,7 @@
  */
 import BitArray from './bitarray';
 import { BaseFileReader } from './basefilereader';
-import { endianness, ab2str, getInt64 } from './util';
+import { endianness, ab2str, getInt64, swapBytes, isArrayBuffer } from './util';
 
 /**
  * Bluefiles are a binary format directly supported by SigPlot.  A Bluefile consists of a 512-byte header
@@ -231,6 +231,7 @@ class BlueHeader {
             `Truncated Bluefile: data ends at byte ${de} but the file has ${this.buf.byteLength} bytes`,
           );
         }
+        this._checkDataRep();
         // Parse the data
         this.setData(this.buf, ds, de, this.littleEndianData);
       }
@@ -336,6 +337,21 @@ class BlueHeader {
   }
 
   /**
+   * Internal method that throws unless the data is in a byte order that
+   * can be read. X-Midas also defines 'VAX' and 'CRAY' number formats.
+   *
+   * @private
+   * @memberOf BlueHeader
+   */
+  _checkDataRep() {
+    if (this.datarep !== 'EEEI' && this.datarep !== 'IEEE') {
+      throw new Error(
+        `Unsupported Bluefile data representation ${JSON.stringify(this.datarep)}; expected "EEEI" or "IEEE"`,
+      );
+    }
+  }
+
+  /**
    * Internal method that derives the per-scalar, per-atom and per-element
    * sizes from the format and class.
    *
@@ -376,19 +392,19 @@ class BlueHeader {
 
     this._setGeometry();
 
-    // TODO handle mismatch between host and data endianness using arrayBufferEndianness
-    const arrayBufferLittleEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
-    const arrayBufferBigEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'BE';
-    if (
-      (arrayBufferLittleEndian && !littleEndian) ||
-      (arrayBufferBigEndian && this.littleEndianData)
-    ) {
-      throw `Not supported ${BlueHeader.ARRAY_BUFFER_ENDIANNESS} ${littleEndian}`;
-    }
+    // Data written in the other byte order is copied and byte-swapped;
+    // host-order data is viewed in place without copying.
+    const hostLittleEndian = BlueHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
+    const swap = littleEndian !== hostLittleEndian && this.bps > 1;
     if (buf) {
-      if (offset && data_end) {
-        const length = (data_end - offset) / this.bps;
-        this.dview = this.createArray(buf, offset, length);
+      if (isArrayBuffer(buf)) {
+        // offset 0 is a real range start, so test for null, not falsiness
+        const start = offset == null ? 0 : offset;
+        const end = data_end == null ? buf.byteLength : data_end;
+        const length = (end - start) / this.bps;
+        this.dview = swap
+          ? this.createArray(swapBytes(buf, start, length, this.bps), 0, length)
+          : this.createArray(buf, start, length);
       } else {
         this.dview = this.createArray(buf);
       }
@@ -418,13 +434,23 @@ class BlueHeader {
     const dic_index = {};
     const dict_keywords = {};
     let ii = 0;
-    let temp_buf = buf.slice(offset, offset + lbuf);
+    let unsafeInt64Count = 0;
+    const temp_buf = buf.slice(offset, offset + lbuf);
     const dvhdr = new DataView(temp_buf);
-    while (ii < lbuf) {
+    while (ii < dvhdr.byteLength) {
+      const remaining = dvhdr.byteLength - ii;
+      if (remaining < 8) {
+        throw new Error('Incomplete extended header keyword');
+      }
       idata = ii + 8;
       lkey = dvhdr.getUint32(ii, littleEndian);
-      lextra = dvhdr.getInt16(ii + 4, littleEndian);
-      ltag = dvhdr.getInt8(ii + 6);
+      lextra = dvhdr.getUint16(ii + 4, littleEndian);
+      ltag = dvhdr.getUint8(ii + 6);
+      // Also rejects zero and oversized lengths, which would loop forever
+      // or read past the extended header
+      if (lkey > remaining || lextra < 8 + ltag || lextra > lkey) {
+        throw new Error('Invalid extended header keyword size');
+      }
       format = ab2str(temp_buf.slice(ii + 7, ii + 8));
       ldata = lkey - lextra;
       itag = idata + ldata;
@@ -432,15 +458,21 @@ class BlueHeader {
       if (format === 'A') {
         data = ab2str(temp_buf.slice(idata, idata + ldata));
       } else if (BlueHeader._XM_TO_DATAVIEW[format]) {
+        if (ldata < BlueHeader._BPS[format]) {
+          throw new Error(`Incomplete keyword data for tag ${tag}`);
+        }
         let parseFunc = BlueHeader._XM_TO_DATAVIEW[format];
         if (typeof parseFunc === 'string') {
           data = dvhdr[parseFunc](idata, littleEndian);
         } else {
           data = parseFunc(dvhdr, idata, littleEndian);
+          if (!isFinite(data)) {
+            unsafeInt64Count++;
+          }
         }
       } else {
         // Should never get here.
-        throw `Unsupported keyword format ${format} for tag ${tag}`;
+        throw new Error(`Unsupported keyword format ${format} for tag ${tag}`);
       }
 
       if (typeof dic_index[tag] === 'undefined') {
@@ -457,6 +489,11 @@ class BlueHeader {
         value: data,
       });
       ii += lkey;
+    }
+    if (unsafeInt64Count) {
+      console.warn(
+        `${unsafeInt64Count} 64-bit integer keywords are too large for a JS number and were read as +/-Infinity.`,
+      );
     }
     const dictTypes = ['dict', 'json', {}, 'XMTable', 'JSON', 'DICT'];
     const ext_header_type = this.options.ext_header_type;
@@ -492,7 +529,7 @@ class BlueHeader {
   createArray(buf, offset, length) {
     const TypedArray = BlueHeader._XM_TO_TYPEDARRAY[this.format[1]];
     if (TypedArray === undefined) {
-      throw `unknown format ${this.format[1]}`;
+      throw new Error(`unknown format ${this.format[1]}`);
     }
     // backwards compatibility with some implementations of typed array
     // requires this
@@ -505,10 +542,28 @@ class BlueHeader {
     let result;
     if (buf) {
       if (Array.isArray(buf) && Array.isArray(buf[0])) {
-        // Flatten 2-D array into 1-D
-        buf = [].concat.apply([], buf);
-        length = buf.length * buf[0].length;
-        result = new TypedArray(buf, offset, length);
+        // Flatten 2-D array into 1-D, without apply or spread, which
+        // overflow the stack for large arrays
+        length = 0;
+        for (let ii = 0; ii < buf.length; ++ii) {
+          length += Array.isArray(buf[ii]) ? buf[ii].length : 1;
+        }
+        const packed = TypedArray === BitArray;
+        result = packed ? new Uint8Array(length) : new TypedArray(length);
+        let n = 0;
+        for (let ii = 0; ii < buf.length; ++ii) {
+          const row = buf[ii];
+          if (Array.isArray(row)) {
+            for (let jj = 0; jj < row.length; ++jj) {
+              result[n++] = row[jj];
+            }
+          } else {
+            result[n++] = row;
+          }
+        }
+        if (packed) {
+          result = new BitArray(result);
+        }
       } else if (Array.isArray(buf) && ArrayBuffer.isView(buf[0])) {
         // Flatten 2-D array of TypedArrays
         length = buf.length * buf[0].length;
