@@ -385,11 +385,6 @@ class BlueHeader {
       if (Object.prototype.toString.call(buf) === '[object ArrayBuffer]') {
         // offset 0 is a real range start, so test for null, not falsiness
         const start = offset == null ? 0 : offset;
-        if (start > 0 && start >= buf.byteLength) {
-          // The data isn't in buf, so derive size from the header
-          this.size = this.data_size / this.bpe;
-          return;
-        }
         const end = data_end == null ? buf.byteLength : data_end;
         const length = (end - start) / this.bps;
         this.dview = swap
