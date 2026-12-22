@@ -1,6 +1,5 @@
 import {
   update,
-  applySupportsTypedArray,
   getInt64,
   getUint64,
   swapBytes,
@@ -183,21 +182,6 @@ describe('swapBytes', () => {
   });
 });
 
-describe('applySupportsTypedArray', () => {
-  it("should return false if doesn't support", () => {
-    vi.spyOn(String.fromCharCode, 'apply').mockImplementation(() => false);
-    const result = applySupportsTypedArray();
-    expect(result).to.be.false;
-  });
-  it('should return false if error thrown', () => {
-    vi.spyOn(String.fromCharCode, 'apply').mockImplementation(() => {
-      throw 'test';
-    });
-    const result = applySupportsTypedArray();
-    expect(result).to.be.false;
-  });
-});
-
 describe('ab2str', () => {
   it('should handle an empty buffer', () => {
     expect(ab2str(new ArrayBuffer(0))).to.eql('');
@@ -207,46 +191,13 @@ describe('ab2str', () => {
     expect(ab2str(str2ab('abcd'))).to.eql('a\u0000b\u0000c\u0000d\u0000');
   });
 
-  it('should convert with apply', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    const result = ab2str(buf);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with apply with true', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    const result = ab2str(buf, true);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with apply as false', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    ab2str._applySupportsTypedArray = false;
-    const result = ab2str(buf, false);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with undefined _applySupportsTypedArray', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    ab2str._applySupportsTypedArray = undefined;
-    const result = ab2str(buf, false);
-    expect(result).to.eql('abc');
+  it('should map every byte to the matching code unit across a large buffer', () => {
+    const bytes = Uint8Array.from({ length: 65537 }, (_, i) => i % 256);
+    const result = ab2str(bytes.buffer);
+    expect(result.charCodeAt(0x80)).to.eql(0x80);
+    expect(result).to.eql(
+      Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''),
+    );
   });
 });
 

@@ -210,7 +210,7 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
   arguments with `_`.
 - The API docs are generated from the JSDoc comments in `src/`. Keep them
   current.
-- New code should throw `Error` objects. Some older code throws strings.
+- Throw `Error` objects, not strings.
 
 ## Releasing
 

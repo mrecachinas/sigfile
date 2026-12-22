@@ -472,7 +472,7 @@ class BlueHeader {
         }
       } else {
         // Should never get here.
-        throw `Unsupported keyword format ${format} for tag ${tag}`;
+        throw new Error(`Unsupported keyword format ${format} for tag ${tag}`);
       }
 
       if (typeof dic_index[tag] === 'undefined') {
@@ -529,7 +529,7 @@ class BlueHeader {
   createArray(buf, offset, length) {
     const TypedArray = BlueHeader._XM_TO_TYPEDARRAY[this.format[1]];
     if (TypedArray === undefined) {
-      throw `unknown format ${this.format[1]}`;
+      throw new Error(`unknown format ${this.format[1]}`);
     }
     // backwards compatibility with some implementations of typed array
     // requires this
@@ -542,10 +542,28 @@ class BlueHeader {
     let result;
     if (buf) {
       if (Array.isArray(buf) && Array.isArray(buf[0])) {
-        // Flatten 2-D array into 1-D
-        buf = [].concat.apply([], buf);
-        length = buf.length * buf[0].length;
-        result = new TypedArray(buf, offset, length);
+        // Flatten 2-D array into 1-D, without apply or spread, which
+        // overflow the stack for large arrays
+        length = 0;
+        for (let ii = 0; ii < buf.length; ++ii) {
+          length += Array.isArray(buf[ii]) ? buf[ii].length : 1;
+        }
+        const packed = TypedArray === BitArray;
+        result = packed ? new Uint8Array(length) : new TypedArray(length);
+        let n = 0;
+        for (let ii = 0; ii < buf.length; ++ii) {
+          const row = buf[ii];
+          if (Array.isArray(row)) {
+            for (let jj = 0; jj < row.length; ++jj) {
+              result[n++] = row[jj];
+            }
+          } else {
+            result[n++] = row;
+          }
+        }
+        if (packed) {
+          result = new BitArray(result);
+        }
       } else if (Array.isArray(buf) && ArrayBuffer.isView(buf[0])) {
         // Flatten 2-D array of TypedArrays
         length = buf.length * buf[0].length;

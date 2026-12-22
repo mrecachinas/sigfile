@@ -48,6 +48,48 @@ describe('BlueHeader', () => {
     expect(hdr.data_start).to.equal(512);
     expect(hdr.data_size).to.equal(32768);
   });
+  it('should read a header without the extended keywords or sample payload', async () => {
+    const buf = await readArrayBuffer('penny.prm');
+    const hdr = new BlueHeader(buf.slice(0, 512), { header_only: true });
+    expect(hdr.ext_size).to.equal(320);
+    expect(hdr.size).to.equal(128);
+    expect(hdr.dview).to.be.undefined;
+    const range = hdr.pendingExtHeaderRange();
+    expect(range).to.eql([131584, 131904]);
+    hdr.setExtHeader(buf.slice(...range));
+    expect(hdr.ext_header).to.eql(new BlueHeader(buf).ext_header);
+    expect(hdr.pendingExtHeaderRange()).to.be.null;
+  });
+  it('should flatten rows from a single-argument setData call', () => {
+    const hdr = new BlueHeader(null);
+    hdr.format = 'SI';
+    hdr.class = 1;
+    hdr.setData([[1, 2], [3]]);
+    expect(hdr.dview).to.eql(new Int16Array([1, 2, 3]));
+    expect(hdr.size).to.equal(3);
+  });
+  it('should keep the position of missing values when flattening', () => {
+    const hdr = new BlueHeader(null);
+    hdr.format = 'SI';
+    hdr.class = 1;
+    // eslint-disable-next-line no-sparse-arrays
+    hdr.setData([[1, , 3], [4]]);
+    expect(hdr.dview).to.eql(new Int16Array([1, 0, 3, 4]));
+  });
+  it('should flatten more rows than apply() accepts as arguments', () => {
+    const rows = 500000;
+    const data = [];
+    for (let ii = 0; ii < rows; ii++) {
+      data.push([ii, -ii]);
+    }
+    const hdr = new BlueHeader(null);
+    hdr.format = 'SF';
+    hdr.class = 2;
+    hdr.subsize = 2;
+    hdr.setData(data);
+    expect(hdr.size).to.equal(rows);
+    expect(Array.from(hdr.dview.subarray(2468, 2470))).to.eql([1234, -1234]);
+  });
   it('should load type 2000 SD data correctly from buffer', async () => {
     const buf = await readArrayBuffer('penny.prm');
     const hdr = new BlueHeader(buf);

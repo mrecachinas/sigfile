@@ -737,7 +737,7 @@ class MatHeader {
   createArray(buf, offset, length, type, littleEndian) {
     const TypedArray = MatHeader._MAT_TO_TYPEDARRAY[type];
     if (TypedArray === undefined) {
-      throw `unknown type ${type}`;
+      throw new Error(`unknown type ${type}`);
     }
     if (!isArrayBuffer(buf)) {
       return new TypedArray(buf);
@@ -779,7 +779,7 @@ class MatHeader {
   getDataWithType(dv, typeName, offset, littleEndian) {
     const typeFunc = MatHeader._MAT_TO_DATAVIEW[typeName];
     if (typeFunc === undefined) {
-      throw `Type name ${typeName} is not supported`;
+      throw new Error(`Type name ${typeName} is not supported`);
     }
     if (typeof typeFunc === 'function') {
       return typeFunc(dv, offset, littleEndian);

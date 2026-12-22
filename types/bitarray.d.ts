@@ -10,11 +10,11 @@ export default class BitArray {
     length?: number,
   );
 
-  getBit(idx: number): 0 | 1;
+  getBit(idx: number): 0 | 1 | undefined;
   setBit(idx: number, val: number): void;
   set(array: ArrayLike<number>): void;
   setArray(array: ArrayLike<number>): void;
   subarray(start?: number, stop?: number): number[];
 
-  [index: number]: 0 | 1;
+  [index: number]: 0 | 1 | undefined;
 }

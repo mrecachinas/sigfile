@@ -40,7 +40,7 @@ class BitArray {
    * @memberOf BitArray
    * @param {ArrayBuffer|ArrayLike<number>|number} buf - Either an existing
    *   buffer containing data, an array of bytes to copy, or a number
-   *   indicating the size of the BitArray
+   *   indicating the size of the BitArray, a non-negative integer
    * @param {number} [byteOffset=0] - Byte offset into `buf` where the bits
    *   start. Like typed arrays, only an ArrayBuffer uses the range.
    * @param {number} [length] - Number of bits; defaults to the rest of `buf`
@@ -48,6 +48,11 @@ class BitArray {
    */
   constructor(buf, byteOffset, length) {
     if (typeof buf === 'number') {
+      if (!Number.isSafeInteger(buf) || buf < 0) {
+        throw new RangeError(
+          'BitArray length must be a non-negative safe integer',
+        );
+      }
       this.buffer = new ArrayBuffer(Math.ceil(buf / 8));
       this.u8 = new Uint8Array(this.buffer);
       this._length = buf;
@@ -131,7 +136,7 @@ class BitArray {
    *   set, or undefined if `idx` is out of range
    */
   getBit(idx) {
-    if (!(idx >= 0 && idx < this._length)) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= this._length) {
       return undefined;
     }
     return readBit(this.u8, idx);
@@ -169,7 +174,7 @@ class BitArray {
    * @param {number?} val Value of bit to set (0 or 1)
    */
   setBit(idx, val) {
-    if (!(idx >= 0 && idx < this._length)) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= this._length) {
       return;
     }
     writeBit(this.u8, idx, val);

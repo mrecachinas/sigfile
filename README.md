@@ -105,6 +105,8 @@ save with `-v6` instead.
   This includes parse errors, which 0.1.x threw from inside the load handler,
   aborted requests (`err.name === 'AbortError'`), and timeouts
   (`'TimeoutError'`). 0.1.x never reported aborts or timeouts.
+- Packed Bluefile bit arrays return `undefined` for out-of-bounds reads.
+  Writes outside the logical length are ignored.
 - Packed-bit (`SP`) bluefiles: `dview` now covers only the data. 0.1.x also
   included the bits of the file's header, so `size` didn't match `data_size`.
 - MAT-file values use the array's MATLAB class, such as `Float64Array` for

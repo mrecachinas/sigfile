@@ -197,63 +197,25 @@ function swapBytes(buf, offset, count, width) {
 }
 
 /**
- * Determine whether `String.fromCharCode.apply` supports
- * typed arrays as input.
- *
- * @example
- * // returns true
- * applySupportsTypedArray()
- *
- * @memberOf util
- * @returns {boolean} Whether `String.fromCharCode.apply` supports typed arrays
- */
-function applySupportsTypedArray() {
-  try {
-    const uintbuf = new Uint8Array(new ArrayBuffer(4));
-    uintbuf[0] = 66;
-    uintbuf[1] = 76;
-    uintbuf[2] = 85;
-    uintbuf[3] = 69;
-    const test = String.fromCharCode.apply(null, uintbuf);
-    if (test !== 'BLUE') {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-  return true;
-}
-
-/**
- * Convert an ArrayBuffer to a string
+ * Convert a buffer to a string by mapping each byte to the same code unit.
  *
  * @memberOf util
  * @param   {ArrayBuffer | Array} buf - Data buffer
- * @param   {boolean} [apply=undefined] - whether or not apply supports typed arrays
  * @returns {string} The string representation of the data buffer
  */
-function ab2str(buf, apply) {
+function ab2str(buf) {
   const uintbuf = new Uint8Array(buf);
-  // Set `_applySupportsTypedArray` as static variable
-  if (typeof ab2str._applySupportsTypedArray == 'undefined') {
-    // It has not... perform the initialization
-    if (apply !== undefined) {
-      ab2str._applySupportsTypedArray = apply;
-    } else {
-      ab2str._applySupportsTypedArray = applySupportsTypedArray();
-    }
+  // Chunk to stay under engine argument limits. apply() takes the typed
+  // array directly; spreading it goes through the much slower iterator.
+  const CHUNK_SIZE = 8192;
+  let result = '';
+  for (let i = 0; i < uintbuf.length; i += CHUNK_SIZE) {
+    result += String.fromCharCode.apply(
+      null,
+      uintbuf.subarray(i, i + CHUNK_SIZE),
+    );
   }
-  // Firefox 3.6 nor iOS devices can use ArrayBuffers with .apply
-  // the maximum size of uintbuf will be limited by the stack size
-  // https://stackoverflow.com/questions/49123222/converting-array-buffer-to-string-maximum-call-stack-size-exceeded
-  // so we may want to convert to TextDecoder or some other method down the road
-  if (ab2str._applySupportsTypedArray) {
-    return String.fromCharCode.apply(null, uintbuf);
-  } else {
-    return uintbuf.reduce((prev, curr) => {
-      return prev + String.fromCharCode(curr);
-    }, '');
-  }
+  return result;
 }
 
 /**
@@ -323,7 +285,6 @@ function parseURL(url) {
 }
 
 export {
-  applySupportsTypedArray,
   endianness,
   update,
   getInt64,

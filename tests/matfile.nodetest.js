@@ -28,6 +28,36 @@ describe('MatHeader', () => {
     }
   });
 
+  it('should read a short variable name and two inline values', async () => {
+    const source = await readArrayBuffer('sin.mat');
+    const buf = new ArrayBuffer(184);
+    const bytes = new Uint8Array(buf);
+    bytes.set(new Uint8Array(source, 0, 168));
+    const view = new DataView(buf);
+    view.setUint32(132, 48, true); // matrix payload size
+    view.setUint32(144, 9, true); // mxUINT8_CLASS
+    view.setInt32(164, 2, true); // two columns
+
+    view.setUint16(168, 1, true); // miINT8 name, stored inline
+    view.setUint16(170, 1, true);
+    bytes[172] = 0x78; // x
+    view.setUint16(176, 2, true); // miUINT8 data, stored inline
+    view.setUint16(178, 2, true);
+    bytes.set([23, 42], 180);
+
+    expect(new MatHeader(buf).dview).to.eql(new Uint8Array([23, 42]));
+    const header = new MatHeader(buf, { header_only: true });
+    expect(header.size).to.equal(2);
+    expect(header.dview).to.be.undefined;
+  });
+
+  it('should read a signed 64-bit scalar with an unsigned low word', () => {
+    const hdr = new MatHeader(null);
+    const view = new DataView(new ArrayBuffer(8));
+    view.setUint32(4, 0xffffffff);
+    expect(hdr.getDataWithType(view, 'miINT64', 0, false)).to.equal(4294967295);
+  });
+
   it('should parse header metadata fields', async () => {
     const buf = await readArrayBuffer('sin.mat');
     const hdr = new MatHeader(buf);
