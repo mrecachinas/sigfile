@@ -1,6 +1,10 @@
 export declare class ChunkedDataView {
   constructor(options: {
-    fetcher: (byteStart: number, byteEnd: number) => Promise<ArrayBuffer>;
+    fetcher: (
+      byteStart: number,
+      byteEnd: number,
+      signal: AbortSignal,
+    ) => Promise<ArrayBuffer>;
     totalByteLength: number;
     chunkSize?: number;
   });
@@ -9,7 +13,11 @@ export declare class ChunkedDataView {
   /** Number of retained chunks (at most 16). */
   readonly cachedChunks: number;
 
-  getRange(byteStart: number, byteEnd: number): Promise<ArrayBuffer>;
+  getRange(
+    byteStart: number,
+    byteEnd: number,
+    signals?: AbortSignal[],
+  ): Promise<ArrayBuffer>;
   getTypedRange<T extends ArrayBufferView>(
     TypedArrayClass: new (buf: ArrayBuffer) => T,
     elementStart: number,

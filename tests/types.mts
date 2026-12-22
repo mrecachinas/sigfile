@@ -65,7 +65,9 @@ mem.setData("abc");
 
 async function lazy(file: File) {
   const hdr = await bfr.read(file, null, { lazy: true });
-  const slice = await hdr.getDataSlice(0, 10);
+  const slice = await hdr.getDataSlice(0, 10, {
+    signal: new AbortController().signal,
+  });
   const n: number = slice.length;
   if ("getBit" in slice) {
     const bit: 0 | 1 | undefined = slice.getBit(0);

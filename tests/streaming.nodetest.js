@@ -210,6 +210,51 @@ describe('BlueFileReader.read with { lazy: true }', () => {
     await expect(hdr.getDataSlice(0.5, 2)).rejects.toThrow(RangeError);
   });
 
+  it('does not read anything for an empty packed-bit slice', async () => {
+    const { blob } = await fixture('scalarpacked.tmp');
+    const hdr = await new BlueFileReader().read(blob, null, { lazy: true });
+    const reads = blob.reads.length;
+    expect((await hdr.getDataSlice(5, 5)).length).to.equal(0);
+    expect(blob.reads).to.have.length(reads);
+  });
+
+  // sin.tmp with one header field changed
+  async function patched(patch) {
+    const buf = await readArrayBuffer('sin.tmp');
+    patch(new DataView(buf));
+    return new BlueFileReader().read(new Blob([buf]), null, { lazy: true });
+  }
+
+  it.each([1001, 3000])(
+    'rejects slices of a type %i file, whose element size is unknown',
+    async (type) => {
+      const hdr = await patched((dv) => dv.setUint32(48, type, true));
+      await expect(hdr.getDataSlice(0, 4)).rejects.toThrow(
+        /type 1000 or 2000 .* not type/,
+      );
+    },
+  );
+
+  it('rejects slices of data in an unknown representation', async () => {
+    const hdr = await patched((dv) => dv.setUint32(8, 0x56415820)); // 'VAX '
+    await expect(hdr.getDataSlice(0, 4)).rejects.toThrow(
+      'Unsupported Bluefile data representation',
+    );
+  });
+
+  it('rejects a file that ends before its data does', async () => {
+    const buf = (await readArrayBuffer('sin.tmp')).slice(0, 1024);
+    const expected = 'Truncated Bluefile: data ends at byte 33280';
+    await expect(
+      new BlueFileReader().read(new Blob([buf]), null, { lazy: true }),
+    ).rejects.toThrow(expected);
+    await withServer(buf, async (url) => {
+      await expect(
+        new BlueFileReader().read_http(url, null, { lazy: true }),
+      ).rejects.toThrow(expected);
+    });
+  });
+
   it('rejects if aborted before opening', async () => {
     const { blob } = await fixture('sin.tmp');
     const controller = new AbortController();
@@ -380,6 +425,70 @@ describe('BlueFileReader.read_http with { lazy: true }', () => {
       );
     },
   );
+});
+
+describe('BlueFileReader.read_http lazy reads of a changing file', () => {
+  it.each([
+    ['size', 'bytes 512-33279/40000', '"a"'],
+    ['ETag', 'bytes 512-33279/33280', '"b"'],
+  ])('rejects a data response whose %s changed', async (_, range, etag) => {
+    const buf = await readArrayBuffer('sin.tmp');
+    await withServer(
+      buf,
+      async (url) => {
+        const hdr = await new BlueFileReader().read_http(url, null, {
+          lazy: true,
+        });
+        await expect(hdr.getDataSlice(0, 3)).rejects.toThrow(
+          'changed while it was being read',
+        );
+        expect(hdr._chunkedView.cachedChunks).to.equal(0);
+      },
+      (requestRange, res) => {
+        res.setHeader('ETag', '"a"');
+        if (requestRange === 'bytes=0-511') return;
+        res.writeHead(206, { 'Content-Range': range, ETag: etag });
+        res.end(Buffer.from(buf.slice(512)));
+        return true;
+      },
+    );
+  });
+});
+
+describe('BlueFileReader.read_http lazy read cancellation', () => {
+  it('cancels one slice and its request, and leaves the header usable', async () => {
+    const buf = await readArrayBuffer('sin.tmp');
+    let stalled;
+    const requested = new Promise((resolve) => {
+      stalled = resolve;
+    });
+    let first = true;
+    await withServer(
+      buf,
+      async (url) => {
+        const hdr = await new BlueFileReader().read_http(url, null, {
+          lazy: true,
+        });
+        const controller = new AbortController();
+        const slice = hdr.getDataSlice(0, 10, { signal: controller.signal });
+        const res = await requested;
+        const closed = new Promise((resolve) => res.on('close', resolve));
+        controller.abort();
+        await expect(slice).rejects.toMatchObject({ name: 'AbortError' });
+        await closed;
+
+        expect(Array.from(await hdr.getDataSlice(0, 10))).to.deep.equal(
+          Array.from(new BlueHeader(buf).dview.subarray(0, 10)),
+        );
+      },
+      (requestRange, res) => {
+        if (requestRange === 'bytes=0-511' || !first) return;
+        first = false;
+        stalled(res); // Never answered
+        return true;
+      },
+    );
+  });
 });
 
 describe('MatFileReader lazy reads', () => {

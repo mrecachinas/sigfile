@@ -1,47 +1,9 @@
+import { checkAborted, raceAbort } from './abort';
 import BitArray from './bitarray';
 import { ChunkedDataView } from './chunked-dataview';
-import { endianness, parseURL } from './util';
+import { endianness, parseURL, swapBytes } from './util';
 
 const HOST_LITTLE_ENDIAN = endianness() === 'LE';
-
-function abortError(signal) {
-  if (signal.reason !== undefined) return signal.reason;
-  const err = new Error('The operation was aborted');
-  err.name = 'AbortError';
-  return err;
-}
-
-function checkAborted(signal) {
-  if (signal && signal.aborted) throw abortError(signal);
-}
-
-/**
- * Settle with `promise` unless `signal` aborts first.
- * @private
- */
-function raceAbort(promise, signal) {
-  if (!signal) return promise;
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(abortError(signal));
-    if (signal.aborted) {
-      onAbort();
-      return;
-    }
-    signal.addEventListener('abort', onAbort);
-    const done = () => signal.removeEventListener('abort', onAbort);
-    promise.then(
-      (value) => {
-        done();
-        if (signal.aborted) onAbort();
-        else resolve(value);
-      },
-      (err) => {
-        done();
-        reject(err);
-      },
-    );
-  });
-}
 
 function readBlob(blob) {
   if (typeof blob.arrayBuffer === 'function') return blob.arrayBuffer();
@@ -54,13 +16,16 @@ function readBlob(blob) {
 }
 
 /**
- * Read bytes [start, end) of a File or Blob. Reads past the end are short.
+ * A source reads bytes [start, end) of a file with
+ * `read(start, end, signal, allowShort)`. `size` is the file's size in
+ * bytes, or undefined until it is known.
  * @private
  */
-function blobRangeReader(blob, signal) {
-  return (start, end) => {
-    checkAborted(signal);
-    return raceAbort(readBlob(blob.slice(start, end)), signal);
+function blobSource(blob) {
+  return {
+    size: blob.size,
+    // Blob reads can't be cancelled, so this ignores the signal
+    read: (start, end) => readBlob(blob.slice(start, end)),
   };
 }
 
@@ -82,14 +47,26 @@ function rejectRange(response, message) {
 }
 
 /**
- * Read bytes [start, end) of a URL with an HTTP Range request. The response
- * must be a 206 whose Content-Range covers exactly that range, except that
- * when `allowShort` is set it may end early at the reported end of file.
+ * Whether two values are both known and differ.
  * @private
  */
-function httpRangeReader(href, signal) {
-  return async (start, end, allowShort) => {
-    checkAborted(signal);
+function changed(before, after) {
+  return before != null && after != null && before !== after;
+}
+
+/**
+ * A source that reads a URL with HTTP Range requests. Each response must be
+ * a 206 whose Content-Range covers exactly the requested range, except that
+ * when `allowShort` is set it may end early at the reported end of file.
+ * Reads fail if the file's size or ETag changes, since the bytes would come
+ * from different files.
+ * @private
+ */
+function httpSource(href) {
+  const source = { size: undefined, read };
+  let etag;
+
+  async function read(start, end, signal, allowShort) {
     const response = await fetch(href, {
       signal,
       headers: { Range: `bytes=${start}-${end - 1}` },
@@ -121,25 +98,24 @@ function httpRangeReader(href, signal) {
       );
     }
 
+    // Cross-origin, ETag is null unless the server exposes it
+    const newEtag = response.headers.get('ETag');
+    if (changed(source.size, total) || changed(etag, newEtag)) {
+      return rejectRange(response, `${href} changed while it was being read`);
+    }
+    source.size = total ?? source.size;
+    etag = newEtag ?? etag;
+
     const buffer = await response.arrayBuffer();
-    checkAborted(signal);
     if (buffer.byteLength !== last - first + 1) {
       throw new Error(
         'HTTP Range response byte length does not match Content-Range',
       );
     }
     return buffer;
-  };
-}
-
-function swapBytes(u8, size) {
-  for (let i = 0; i + size <= u8.length; i += size) {
-    for (let lo = i, hi = i + size - 1; lo < hi; lo++, hi--) {
-      const tmp = u8[lo];
-      u8[lo] = u8[hi];
-      u8[hi] = tmp;
-    }
   }
+
+  return source;
 }
 
 /**
@@ -149,15 +125,16 @@ function swapBytes(u8, size) {
  */
 function extractBits(src, bitOffset, nbits) {
   const out = new BitArray(nbits);
+  const dst = out.u8; // once, not per byte: `out` is a Proxy
   const nbytes = Math.ceil(nbits / 8);
   for (let i = 0; i < nbytes; i++) {
     const hi = src[i] << bitOffset;
     const lo =
       bitOffset && i + 1 < src.length ? src[i + 1] >> (8 - bitOffset) : 0;
-    out.u8[i] = (hi | lo) & 0xff;
+    dst[i] = (hi | lo) & 0xff;
   }
   if (nbits % 8) {
-    out.u8[nbytes - 1] &= 0xff << (8 - (nbits % 8));
+    dst[nbytes - 1] &= 0xff << (8 - (nbits % 8));
   }
   return out;
 }
@@ -171,11 +148,15 @@ function extractBits(src, bitOffset, nbits) {
  * @this {BlueHeader}
  * @param {number} elementStart - first element (inclusive)
  * @param {number} elementEnd - last element (exclusive); clamped to size
+ * @param {object} [options]
+ * @param {AbortSignal} [options.signal] - cancels just this read
  * @returns {Promise<TypedArray|BitArray>}
  */
-async function getDataSlice(elementStart, elementEnd) {
-  const lazy = this._lazy;
-  checkAborted(lazy.signal);
+async function getDataSlice(elementStart, elementEnd, options) {
+  const signals = [this._lazy.signal, options && options.signal].filter(
+    Boolean,
+  );
+  checkAborted(signals);
   if (
     !Number.isInteger(elementStart) ||
     !Number.isInteger(elementEnd) ||
@@ -186,37 +167,42 @@ async function getDataSlice(elementStart, elementEnd) {
       `Invalid element range [${elementStart}, ${elementEnd})`,
     );
   }
-  const code = this.format[1];
-  const TypedArray = this.constructor._XM_TO_TYPEDARRAY[code];
+  this._checkDataRep();
+  const TypedArray = this.constructor._XM_TO_TYPEDARRAY[this.format[1]];
   if (!TypedArray) {
     throw new Error(`Lazy reads don't support format ${this.format}`);
   }
-  elementEnd = Math.max(
-    elementStart,
-    Math.min(elementEnd, Math.floor(this.size)),
-  );
+  if (!(this.bpe > 0)) {
+    throw new Error(
+      `Lazy reads need a type 1000 or 2000 Bluefile with a known element size, not type ${this.type}`,
+    );
+  }
+  elementEnd = Math.min(elementEnd, Math.floor(this.size));
   const scalarsPerElement = this.spa * this.ape;
   const count = (elementEnd - elementStart) * scalarsPerElement;
+  if (count <= 0) {
+    return new TypedArray(0);
+  }
 
   if (TypedArray === BitArray) {
     const bitStart = elementStart * scalarsPerElement;
-    const byteStart = Math.floor(bitStart / 8);
-    const byteEnd = Math.ceil((bitStart + count) / 8);
-    const buf = await this._chunkedView.getRange(byteStart, byteEnd);
-    checkAborted(lazy.signal);
+    const buf = await this._chunkedView.getRange(
+      Math.floor(bitStart / 8),
+      Math.ceil((bitStart + count) / 8),
+      signals,
+    );
+    checkAborted(signals);
     return extractBits(new Uint8Array(buf), bitStart % 8, count);
   }
 
   const buf = await this._chunkedView.getRange(
     elementStart * this.bpe,
     elementEnd * this.bpe,
+    signals,
   );
-  checkAborted(lazy.signal);
-  if (this.bps > 1 && this.littleEndianData !== HOST_LITTLE_ENDIAN) {
-    // getRange returns a fresh buffer, so swap it in place
-    swapBytes(new Uint8Array(buf), this.bps);
-  }
-  return new TypedArray(buf, 0, count);
+  checkAborted(signals);
+  const swap = this.bps > 1 && this.littleEndianData !== HOST_LITTLE_ENDIAN;
+  return new TypedArray(swap ? swapBytes(buf, 0, count, this.bps) : buf);
 }
 
 /**
@@ -228,29 +214,47 @@ function clearCache() {
 }
 
 /**
+ * Throw if the file is known to end before byte `end`.
+ * @private
+ */
+function checkEnd(source, end, what) {
+  if (source.size !== undefined && end > source.size) {
+    throw new Error(
+      `Truncated Bluefile: ${what} ends at byte ${end} but the file has ${source.size} bytes`,
+    );
+  }
+}
+
+/**
  * Parse a BlueHeader from just its header and extended header, then attach
  * lazy data access.
  * @private
  */
-async function openLazyBlue(reader, readRange, props, signal) {
-  const headerBuf = await readRange(0, 512, true);
-  checkAborted(signal);
+async function openLazyBlue(reader, source, props, signal) {
+  const signals = signal ? [signal] : [];
+  checkAborted(signals);
+  const headerBuf = await raceAbort(source.read(0, 512, signal, true), signals);
   const hdr = new reader.header_class(
     headerBuf,
     Object.assign({}, reader.options, { header_only: true }),
   );
+  const dataStart = hdr.data_start;
+  if (hdr.data_size > 0) {
+    checkEnd(source, dataStart + hdr.data_size, 'data');
+  }
   const extRange = hdr.pendingExtHeaderRange();
   if (extRange) {
-    const extBuf = await readRange(extRange[0], extRange[1]);
-    checkAborted(signal);
-    hdr.setExtHeader(extBuf);
+    checkEnd(source, extRange[1], 'extended header');
+    hdr.setExtHeader(
+      await raceAbort(source.read(extRange[0], extRange[1], signal), signals),
+    );
   }
   Object.assign(hdr, props);
 
-  const dataStart = hdr.data_start;
   hdr._lazy = { signal };
   hdr._chunkedView = new ChunkedDataView({
-    fetcher: (start, end) => readRange(dataStart + start, dataStart + end),
+    fetcher: (start, end, readSignal) =>
+      source.read(dataStart + start, dataStart + end, readSignal),
     totalByteLength: hdr.data_size,
   });
   hdr.getDataSlice = getDataSlice;
@@ -262,28 +266,23 @@ async function openLazyBlue(reader, readRange, props, signal) {
  * Lazily open a local File/Blob or a URL as a Bluefile.
  * @private
  */
-function readLazyBlue(reader, source, onload, options, isHttp) {
+async function readLazyBlue(reader, source, onload, options, isHttp) {
   if (onload !== null && onload !== undefined) {
-    return Promise.reject(new TypeError('Lazy reads do not accept a callback'));
+    throw new TypeError('Lazy reads do not accept a callback');
   }
-  const signal = options.signal;
-  return Promise.resolve().then(() => {
-    checkAborted(signal);
-    if (isHttp) {
-      return openLazyBlue(
+  return isHttp
+    ? openLazyBlue(
         reader,
-        httpRangeReader(source, signal),
+        httpSource(source),
         { file_name: parseURL(source).file },
-        signal,
+        options.signal,
+      )
+    : openLazyBlue(
+        reader,
+        blobSource(source),
+        { file: source, file_name: source.name },
+        options.signal,
       );
-    }
-    return openLazyBlue(
-      reader,
-      blobRangeReader(source, signal),
-      { file: source, file_name: source.name },
-      signal,
-    );
-  });
 }
 
 export { readLazyBlue };

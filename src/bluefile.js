@@ -611,7 +611,8 @@ class BlueFileReader extends BaseFileReader {
    * BlueHeader without dview. Fetch data on demand with
    * `hdr.getDataSlice(elementStart, elementEnd)`, which resolves to the
    * scalars of those elements in host byte order; an element is `bpe` bytes
-   * (one frame for type 2000). Release cached data with `hdr.clearCache()`.
+   * (one frame for type 2000). Pass `{ signal }` as a third argument to
+   * cancel just that slice. Release cached data with `hdr.clearCache()`.
    *
    * @memberof BlueFileReader
    * @param {File|Blob} theFile - the Bluefile
@@ -619,7 +620,7 @@ class BlueFileReader extends BaseFileReader {
    *       undefined for lazy reads
    * @param {object} [options]
    * @param {boolean} [options.lazy=false] - read data on demand
-   * @param {AbortSignal} [options.signal] - cancels lazy reads
+   * @param {AbortSignal} [options.signal] - cancels the open and all later slices
    * @returns {void|Promise<BlueHeader>} a Promise when lazy
    */
   read(theFile, onload, options) {
@@ -639,7 +640,7 @@ class BlueFileReader extends BaseFileReader {
    *       undefined for lazy reads
    * @param {object} [options]
    * @param {boolean} [options.lazy=false] - read data on demand
-   * @param {AbortSignal} [options.signal] - cancels lazy reads
+   * @param {AbortSignal} [options.signal] - cancels the open and all later slices
    * @returns {XMLHttpRequest|Promise<BlueHeader>} a Promise when lazy
    */
   read_http(href, onload, options) {

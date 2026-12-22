@@ -100,6 +100,11 @@ export interface LazyReadOptions {
   signal?: AbortSignal;
 }
 
+export interface DataSliceOptions {
+  /** Aborting rejects this getDataSlice() call only. */
+  signal?: AbortSignal;
+}
+
 /** A BlueHeader from a lazy read: it has no dview; fetch data on demand. */
 export interface LazyBlueHeader extends BlueHeader {
   dview?: undefined;
@@ -114,6 +119,7 @@ export interface LazyBlueHeader extends BlueHeader {
   getDataSlice(
     elementStart: number,
     elementEnd: number,
+    options?: DataSliceOptions,
   ): Promise<TypedArray | BitArray>;
   /** Discard cached data. */
   clearCache(): void;
