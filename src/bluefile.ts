@@ -32,7 +32,7 @@ import {
 import BitArray from './bitarray';
 import type { ChunkedDataView } from './chunked-dataview';
 import { type LazyState, readLazyBlue } from './lazyblue';
-import { ab2str, endianness, getInt64, swapBytes } from './util';
+import { ab2str, endianness, getInt64, isArrayBuffer, swapBytes } from './util';
 
 export type ExtHeaderType =
   | 'dict'
@@ -96,14 +96,14 @@ export interface LazyReadOptions {
   signal?: AbortSignal;
 }
 
+export interface DataSliceOptions {
+  /** Aborting rejects this getDataSlice() call only. */
+  signal?: AbortSignal;
+}
+
 export type ExtHeaderDict = Record<string, string | number>;
 export type ExtHeaderList = Array<{ tag: string; value: string | number }>;
 export type ExtHeader = ExtHeaderDict | ExtHeaderList;
-
-function isArrayBuffer(buf: unknown): buf is ArrayBuffer {
-  // Not instanceof: buffers from another realm (iframes, jsdom) fail it
-  return Object.prototype.toString.call(buf) === '[object ArrayBuffer]';
-}
 
 /**
  * Bluefiles are a binary format directly supported by SigPlot.  A Bluefile consists of a 512-byte header
@@ -160,11 +160,6 @@ function isArrayBuffer(buf: unknown): buf is ArrayBuffer {
  * | 32     |ydelta |  8   |real_8| Increment between frames             |
  * | 36     |yunits |  4   |int_4 | Abscissa (row) unit code             |
  */
-class BlueHeader {
-  /**
-   * Static member that indicates the endianness of the system,
-   * BlueHeader.ARRAY_BUFFER_ENDIANNESS.
-   * @memberOf BlueHeader
 class BlueHeader {
   /** The endianness of the host, 'LE' or 'BE'. */
   static ARRAY_BUFFER_ENDIANNESS: 'LE' | 'BE' = endianness();
@@ -304,6 +299,7 @@ class BlueHeader {
             `Truncated Bluefile: data ends at byte ${de} but the file has ${this.buf.byteLength} bytes`,
           );
         }
+        this._checkDataRep();
         // Parse the data
         this.setData(this.buf, ds, de, this.littleEndianData);
       }
@@ -407,6 +403,20 @@ class BlueHeader {
   }
 
   /**
+   * Internal method that throws unless the data is in a byte order that
+   * can be read. X-Midas also defines 'VAX' and 'CRAY' number formats.
+   *
+   * @private
+   */
+  _checkDataRep(): void {
+    if (this.datarep !== 'EEEI' && this.datarep !== 'IEEE') {
+      throw new Error(
+        `Unsupported Bluefile data representation ${JSON.stringify(this.datarep)}; expected "EEEI" or "IEEE"`,
+      );
+    }
+  }
+
+  /**
    * Internal method that derives the per-scalar, per-atom and per-element
    * sizes from the format and class.
    *
@@ -460,11 +470,6 @@ class BlueHeader {
       if (isArrayBuffer(buf)) {
         // offset 0 is a real range start, so test for null, not falsiness
         const start = offset == null ? 0 : offset;
-        if (start > 0 && start >= buf.byteLength) {
-          // The data isn't in buf, so derive size from the header
-          this.size = this.data_size / this.bpe;
-          return;
-        }
         const end = data_end == null ? buf.byteLength : data_end;
         const length = (end - start) / this.bps;
         dview = swap
@@ -634,19 +639,28 @@ class BlueHeader {
     if (Array.isArray(buf) && Array.isArray(buf[0])) {
       // Flatten 2-D array into 1-D, without apply or spread, which overflow
       // the stack for large arrays
-      const rows = buf as ReadonlyArray<ArrayLike<number> | number>;
-      const flat: number[] = [];
+      const rows = buf as ReadonlyArray<ReadonlyArray<number> | number>;
+      let total = 0;
       for (let ii = 0; ii < rows.length; ii++) {
-        const row = rows[ii]!;
+        const row = rows[ii];
+        total += Array.isArray(row) ? row.length : 1;
+      }
+      // Packed bits are given as bytes
+      const packed = (TypedArray as unknown) === BitArray;
+      const bytes = packed ? new Uint8Array(total) : undefined;
+      const flat = bytes ?? new TypedArray(total);
+      let n = 0;
+      for (let ii = 0; ii < rows.length; ii++) {
+        const row = rows[ii];
         if (Array.isArray(row)) {
           for (let jj = 0; jj < row.length; jj++) {
-            flat.push(row[jj]);
+            flat[n++] = row[jj];
           }
         } else {
-          flat.push(row as number);
+          flat[n++] = row as number;
         }
       }
-      return new TypedArray(flat);
+      return bytes ? new BitArray(bytes) : flat;
     }
     if (Array.isArray(buf) && ArrayBuffer.isView(buf[0])) {
       // Flatten 2-D array of TypedArrays
@@ -679,6 +693,7 @@ export interface LazyBlueHeader extends BlueHeader {
   getDataSlice(
     elementStart: number,
     elementEnd: number,
+    options?: DataSliceOptions,
   ): Promise<BlueTypedArray>;
   /** Discard cached data. Reads in flight still settle but aren't cached. */
   clearCache(): void;
@@ -697,25 +712,29 @@ class BlueFileReader extends BaseFileReader<BlueHeader, BlueHeaderOptions> {
   }
 
   /**
-   * Read a local Bluefile. With `{ lazy: true }`, reads only the header
-   * (and the extended header, wherever it is) and returns a Promise for a
-   * BlueHeader without dview. Fetch data on demand with
-   * `hdr.getDataSlice(elementStart, elementEnd)`, which resolves to the
-   * scalars of those elements in host byte order; an element is `bpe` bytes
-   * (one frame for type 2000). Release cached data with `hdr.clearCache()`.
+   * Read a local Bluefile, including its data.
    *
    * @param theFile - the Bluefile
-   * @param onload - callback for eager reads; must be null or undefined for
-   *   lazy reads
-   * @param options.lazy - read data on demand
-   * @param options.signal - cancels lazy reads
-   * @returns a Promise when lazy
+   * @param onload - called once with the header, or with null and an error
    */
   read(
     theFile: File | Blob,
     onload: OnLoadCallback<BlueHeader>,
     options?: EagerReadOptions,
   ): void;
+  /**
+   * Read only the header (and the extended header, wherever it is) of a
+   * local Bluefile. The header has no dview. Fetch data on demand with
+   * `hdr.getDataSlice(elementStart, elementEnd)`, which resolves to the
+   * scalars of those elements in host byte order; an element is `bpe` bytes
+   * (one frame for type 2000). Pass `{ signal }` as a third argument to
+   * cancel just that slice. Release cached data with `hdr.clearCache()`.
+   *
+   * @param theFile - the Bluefile
+   * @param onload - must be null or undefined; the result is a Promise
+   * @param options - `{ lazy: true }`, and optionally a signal that cancels
+   *   the open and all later slices
+   */
   read(
     theFile: File | Blob,
     onload: null | undefined,
@@ -734,24 +753,28 @@ class BlueFileReader extends BaseFileReader<BlueHeader, BlueHeaderOptions> {
   }
 
   /**
-   * Read a Bluefile from a URL. With `{ lazy: true }`, reads only the header
-   * (and the extended header) with HTTP Range requests and returns a
-   * Promise; data is fetched on demand as with {@link BlueFileReader#read}.
-   * The server must answer Range requests with 206 and, cross-origin, expose
-   * Content-Range. Lazy reads use fetch, so they don't support file:// URLs.
+   * Read a Bluefile from a URL, including its data.
    *
    * @param href - the URL for the Bluefile
-   * @param onload - callback for eager reads; must be null or undefined for
-   *   lazy reads
-   * @param options.lazy - read data on demand
-   * @param options.signal - cancels lazy reads
-   * @returns the in-flight request, or a Promise when lazy
+   * @param onload - called once with the header, or with null and an error
+   * @returns the in-flight request
    */
   read_http(
     href: string,
     onload: OnLoadCallback<BlueHeader>,
     options?: EagerReadOptions,
   ): XMLHttpRequest;
+  /**
+   * Read only the header of a Bluefile from a URL with HTTP Range requests,
+   * and fetch data on demand as with {@link BlueFileReader.read}. The server
+   * must answer Range requests with 206 and, cross-origin, expose
+   * Content-Range. Uses fetch, so file:// URLs aren't supported.
+   *
+   * @param href - the URL for the Bluefile
+   * @param onload - must be null or undefined; the result is a Promise
+   * @param options - `{ lazy: true }`, and optionally a signal that cancels
+   *   the open and all later slices
+   */
   read_http(
     href: string,
     onload: null | undefined,

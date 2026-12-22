@@ -4,7 +4,6 @@ on:
   push:
     branches: [master]
   pull_request:
-    branches: [master]
 
 jobs:
   build:
@@ -31,6 +30,7 @@ jobs:
         env:
           CI: true
       - run: npm run test:package
+      - run: npm run generate-docs
       - name: Upload coverage to Codecov
         if: matrix.node-version == '24.x'
         uses: codecov/codecov-action@v5

@@ -24,7 +24,14 @@
  */
 
 import { BaseFileReader, type HeaderOnlyOptions } from './basefilereader';
-import { ab2str, endianness, getInt64, getUint64, swapBytes } from './util';
+import {
+  ab2str,
+  endianness,
+  getInt64,
+  getUint64,
+  isArrayBuffer,
+  swapBytes,
+} from './util';
 
 export type MatTypedArray =
   | Int8Array
@@ -38,6 +45,7 @@ export type MatTypedArray =
 
 type MatTypedArrayConstructor = {
   new (length: number): MatTypedArray;
+  new (values: ArrayLike<number>): MatTypedArray;
   new (buf: ArrayBuffer, byteOffset?: number, length?: number): MatTypedArray;
   readonly BYTES_PER_ELEMENT: number;
 };
@@ -491,6 +499,7 @@ class MatHeader {
     ) {
       return MatHeader._decodeUtf8(
         new Uint8Array(dv.buffer, tag.data, tag.nbytes),
+        this.size,
       );
     }
     return this._readValues(dv, tag, littleEndian, Values);
@@ -510,13 +519,22 @@ class MatHeader {
   }
 
   /**
-   * Decodes UTF-8 bytes into UTF-16 code units.
+   * Decodes UTF-8 bytes into character codes: UTF-16 code units, like
+   * MATLAB's char, or code points if that is what `size` counts. scipy
+   * writes dimensions in code points. The two differ only for characters
+   * past U+FFFF, such as emoji.
    *
    * @private
+   * @param bytes - the UTF-8 data
+   * @param size - number of characters in the array's dimensions
    */
-  static _decodeUtf8(bytes: Uint8Array): Uint16Array {
-    const units = new Uint16Array(bytes.length);
+  static _decodeUtf8(
+    bytes: Uint8Array,
+    size: number,
+  ): Uint16Array | Uint32Array {
+    const points = new Uint32Array(bytes.length);
     let n = 0;
+    let surrogates = 0;
     let i = 0;
     const invalid = () =>
       new Error(`Invalid MAT-file: bad UTF-8 in char data at byte ${i}`);
@@ -526,7 +544,7 @@ class MatHeader {
       let cp: number;
       let min: number;
       if (b0 < 0x80) {
-        units[n++] = b0;
+        points[n++] = b0;
         i++;
         continue;
       } else if (b0 >= 0xc2 && b0 < 0xe0) {
@@ -558,15 +576,25 @@ class MatHeader {
         throw invalid();
       }
       if (cp >= 0x10000) {
-        cp -= 0x10000;
-        units[n++] = 0xd800 | (cp >> 10);
-        units[n++] = 0xdc00 | (cp & 0x3ff);
-      } else {
-        units[n++] = cp;
+        surrogates++;
       }
+      points[n++] = cp;
       i += need + 1;
     }
-    return units.slice(0, n);
+    if (surrogates && n === size) {
+      return points.slice(0, n);
+    }
+    const units = new Uint16Array(n + surrogates);
+    for (let j = 0, k = 0; j < n; j++) {
+      const cp = points[j]!;
+      if (cp >= 0x10000) {
+        units[k++] = 0xd800 | ((cp - 0x10000) >> 10);
+        units[k++] = 0xdc00 | ((cp - 0x10000) & 0x3ff);
+      } else {
+        units[k++] = cp;
+      }
+    }
+    return units;
   }
 
   /**
@@ -700,7 +728,8 @@ class MatHeader {
   /**
    * Get a typed array of MATLAB values from a buffer.
    *
-   * @param buf - the data
+   * @param buf - the data. An array is copied by value and ignores offset,
+   *   length, and littleEndian, as typed arrays do.
    * @param offset - byte offset of the first value
    * @param length - number of values; defaults to the rest of buf
    * @param type - MAT data type name, e.g. 'miDOUBLE'
@@ -717,6 +746,9 @@ class MatHeader {
     if (TypedArray === undefined) {
       throw new Error(`unknown type ${type}`);
     }
+    if (!isArrayBuffer(buf)) {
+      return new TypedArray(buf);
+    }
     const size = TypedArray.BYTES_PER_ELEMENT;
 
     if (offset === undefined) {
@@ -724,26 +756,22 @@ class MatHeader {
     }
 
     if (length === undefined) {
-      length =
-        (buf as ArrayBuffer).byteLength !== undefined
-          ? ((buf as ArrayBuffer).byteLength - offset) / size
-          : (buf as ArrayLike<number>).length;
+      length = Math.floor((buf.byteLength - offset) / size);
     }
 
-    const ab = buf as ArrayBuffer;
     const hostLittleEndian = MatHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
     if (
       littleEndian !== undefined &&
       littleEndian !== hostLittleEndian &&
       size > 1
     ) {
-      return new TypedArray(swapBytes(ab, offset, length, size));
+      return new TypedArray(swapBytes(buf, offset, length, size));
     }
     if (offset % size !== 0) {
       // Typed array views must be aligned to their element size
-      return new TypedArray(ab.slice(offset, offset + length * size));
+      return new TypedArray(buf.slice(offset, offset + length * size));
     }
-    return new TypedArray(ab, offset, length);
+    return new TypedArray(buf, offset, length);
   }
 
   getDataWithType(
@@ -778,6 +806,7 @@ class MatHeader {
       buf.byteLength,
     );
     this.dview = this._readValues(dvhdr, tag, littleEndian);
+    this.size = this.dview.length;
   }
 }
 

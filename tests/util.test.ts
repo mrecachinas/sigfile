@@ -1,6 +1,5 @@
 import {
   ab2str,
-  applySupportsTypedArray,
   getInt64,
   getUint64,
   parseURL,
@@ -132,7 +131,7 @@ describe('64-bit integers', () => {
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
-  const view = (value, littleEndian) => {
+  const view = (value: number, littleEndian: boolean) => {
     const dv = new DataView(new ArrayBuffer(8));
     dv.setBigInt64(0, BigInt(value), littleEndian);
     return dv;
@@ -183,42 +182,13 @@ describe('swapBytes', () => {
   });
 });
 
-describe('applySupportsTypedArray', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-  it("should return false if doesn't support", () => {
-    vi.spyOn(String.fromCharCode, 'apply').mockImplementation(() => false);
-    const result = applySupportsTypedArray();
-    expect(result).to.be.false;
-  });
-  it('should return false if error thrown', () => {
-    vi.spyOn(String.fromCharCode, 'apply').mockImplementation(() => {
-      throw 'test';
-    });
-    const result = applySupportsTypedArray();
-    expect(result).to.be.false;
-  });
-});
-
 describe('ab2str', () => {
-  it('should convert buffers larger than apply() accepts as arguments', () => {
-    const saved = (ab2str as unknown as { _applySupportsTypedArray?: boolean })
-      ._applySupportsTypedArray;
-    (
-      ab2str as unknown as { _applySupportsTypedArray?: boolean }
-    )._applySupportsTypedArray = true;
-    try {
-      const bytes = new Uint8Array(1 << 21).fill(97);
-      bytes[bytes.length - 1] = 98;
-      const result = ab2str(bytes.buffer);
-      expect(result.length).to.equal(bytes.length);
-      expect(result.slice(-2)).to.equal('ab');
-    } finally {
-      (
-        ab2str as unknown as { _applySupportsTypedArray?: boolean }
-      )._applySupportsTypedArray = saved;
-    }
+  it('should handle an empty buffer', () => {
+    expect(ab2str(new ArrayBuffer(0))).to.eql('');
+  });
+
+  it('should be the somewhat the inverse of str2ab', () => {
+    expect(ab2str(str2ab('abcd'))).to.eql('a\u0000b\u0000c\u0000d\u0000');
   });
 
   it('should map every byte to the matching code unit across a large buffer', () => {
@@ -228,62 +198,6 @@ describe('ab2str', () => {
     expect(result).to.eql(
       Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''),
     );
-  });
-
-  it('should map every byte to the same code unit (latin-1)', () => {
-    expect(ab2str(new Uint8Array([0x00, 0x80, 0x9f, 0xff]).buffer)).to.equal(
-      '\u0000\u0080\u009f\u00ff',
-    );
-  });
-
-  it('should handle an empty buffer', () => {
-    expect(ab2str(new ArrayBuffer(0))).to.eql('');
-  });
-
-  it('should be the somewhat the inverse of str2ab', () => {
-    expect(ab2str(str2ab('abcd'))).to.eql('a\u0000b\u0000c\u0000d\u0000');
-  });
-
-  it('should convert with apply', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    const result = ab2str(buf);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with apply with true', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    const result = ab2str(buf, true);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with apply as false', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    ab2str._applySupportsTypedArray = false;
-    const result = ab2str(buf, false);
-    expect(result).to.eql('abc');
-  });
-
-  it('should convert with undefined _applySupportsTypedArray', () => {
-    const buf = new ArrayBuffer(3);
-    const arr = new Uint8Array(buf);
-    arr[0] = 97;
-    arr[1] = 98;
-    arr[2] = 99;
-    ab2str._applySupportsTypedArray = undefined;
-    const result = ab2str(buf, false);
-    expect(result).to.eql('abc');
   });
 });
 

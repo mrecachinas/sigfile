@@ -2,13 +2,13 @@ import { ChunkedDataView } from '../src/chunked-dataview';
 
 describe('ChunkedDataView', () => {
   // Helper: create a fetcher backed by an ArrayBuffer
-  function bufferFetcher(sourceBuf) {
-    return (start, end) => {
+  function bufferFetcher(sourceBuf: ArrayBuffer) {
+    return (start: number, end: number) => {
       return Promise.resolve(sourceBuf.slice(start, end));
     };
   }
 
-  function createTestBuffer(size) {
+  function createTestBuffer(size: number) {
     const buf = new ArrayBuffer(size);
     const u8 = new Uint8Array(buf);
     for (let i = 0; i < size; i++) {
@@ -76,44 +76,55 @@ describe('ChunkedDataView', () => {
     expect(cdv.cachedChunks).to.equal(1);
   });
 
-  it('bounds retained bytes and evicts the least recently used chunk', async () => {
-    const calls = [];
-    const source = createTestBuffer(515);
-    const cdv = new ChunkedDataView({
+  // A view of `size` bytes in 16-byte chunks that records its fetches
+  function recordingView(size: number) {
+    const source = createTestBuffer(size);
+    const calls: Array<[number, number]> = [];
+    const view = new ChunkedDataView({
       fetcher: (start, end) => {
         calls.push([start, end]);
         return bufferFetcher(source)(start, end);
       },
-      totalByteLength: source.byteLength,
+      totalByteLength: size,
       chunkSize: 16,
     });
+    return { source, calls, view };
+  }
 
-    expect(await cdv.getRange(0, 512)).to.deep.equal(source.slice(0, 512));
+  it('evicts the least recently used chunk', async () => {
+    const { source, calls, view } = recordingView(515);
+    expect(await view.getRange(0, 256)).to.deep.equal(source.slice(0, 256));
+    expect(view.cachedChunks).to.equal(16);
+
+    await view.getRange(0, 1); // Refresh the oldest retained chunk.
+    expect(await view.getRange(512, 515)).to.deep.equal(source.slice(512));
+    await view.getRange(0, 1);
+    await view.getRange(16, 17); // Evicted instead of the refreshed chunk.
     expect(calls).to.deep.equal([
       [0, 256],
-      [256, 512],
-    ]);
-    expect(cdv.cachedChunks).to.equal(16);
-    expect(
-      [...cdv._cache.values()].reduce(
-        (bytes, chunk) => bytes + chunk.byteLength,
-        0,
-      ),
-    ).to.equal(256);
-
-    await cdv.getRange(256, 257); // Refresh the oldest retained chunk.
-    expect(await cdv.getRange(512, 515)).to.deep.equal(source.slice(512));
-    await cdv.getRange(256, 257);
-    await cdv.getRange(272, 273); // Evicted instead of the refreshed chunk.
-    expect(calls.slice(2)).to.deep.equal([
       [512, 515],
-      [272, 288],
+      [16, 32],
     ]);
-    expect(cdv.cachedChunks).to.equal(16);
+    expect(view.cachedChunks).to.equal(16);
+  });
+
+  it('fetches a range larger than the cache in one uncached read', async () => {
+    const { source, calls, view } = recordingView(515);
+    await view.getRange(0, 1);
+    expect(await view.getRange(3, 500)).to.deep.equal(source.slice(3, 500));
+    expect(calls.slice(1)).to.deep.equal([[3, 500]]);
+    expect(view.cachedChunks).to.equal(1);
+  });
+
+  it('fetches an unaligned range the size of the cache in one read', async () => {
+    const { source, calls, view } = recordingView(515);
+    expect(await view.getRange(8, 264)).to.deep.equal(source.slice(8, 264));
+    expect(calls).to.deep.equal([[0, 272]]);
+    expect(view.cachedChunks).to.equal(16);
   });
 
   it('coalesces consecutive misses without refetching a cached chunk between them', async () => {
-    const calls = [];
+    const calls: Array<[number, number]> = [];
     const source = createTestBuffer(80);
     const cdv = new ChunkedDataView({
       fetcher: (start, end) => {
@@ -134,7 +145,7 @@ describe('ChunkedDataView', () => {
   });
 
   it('shares overlapping reads in flight and retries a failed batch', async () => {
-    const calls = [];
+    const calls: Array<[number, number]> = [];
     const source = createTestBuffer(64);
     const error = new Error('Read failed');
     const cdv = new ChunkedDataView({
@@ -154,18 +165,53 @@ describe('ChunkedDataView', () => {
       { status: 'rejected', reason: error },
       { status: 'rejected', reason: error },
     ]);
-    expect(calls).to.deep.equal([[0, 48]]);
-    expect(cdv.cachedChunks).to.equal(0);
+    // The second call's own miss, [48, 64), starts without waiting
+    expect(calls).to.deep.equal([
+      [0, 48],
+      [48, 64],
+    ]);
+    expect(cdv.cachedChunks).to.equal(1);
 
     expect(await Promise.all(readBoth())).to.deep.equal([
       source.slice(2, 43),
       source.slice(17, 54),
     ]);
-    expect(calls).to.deep.equal([
-      [0, 48],
-      [0, 48],
-      [48, 64],
-    ]);
+    expect(calls.slice(2)).to.deep.equal([[0, 48]]);
+  });
+
+  it('cancels a shared fetch only once every caller has aborted', async () => {
+    const source = createTestBuffer(16);
+    const fetches: Array<{ signal: AbortSignal; finish: () => void }> = [];
+    const cdv = new ChunkedDataView({
+      fetcher: (_start, _end, signal) =>
+        new Promise((resolve, reject) => {
+          fetches.push({ signal, finish: () => resolve(source.slice()) });
+          signal.addEventListener('abort', () => reject(signal.reason));
+        }),
+      totalByteLength: 16,
+      chunkSize: 16,
+    });
+    const read = () => {
+      const controller = new AbortController();
+      return { controller, result: cdv.getRange(0, 16, [controller.signal]) };
+    };
+    const aborted = { name: 'AbortError' };
+
+    const [a, b] = [read(), read()];
+    a.controller.abort();
+    await expect(a.result).rejects.toMatchObject(aborted);
+    expect(fetches).to.have.length(1);
+    expect(fetches[0]!.signal.aborted).to.be.false;
+    b.controller.abort();
+    await expect(b.result).rejects.toMatchObject(aborted);
+    expect(fetches[0]!.signal.aborted).to.be.true;
+
+    // A later read starts over instead of joining the cancelled fetch
+    const c = read();
+    await Promise.resolve();
+    expect(fetches).to.have.length(2);
+    fetches[1]!.finish();
+    expect(await c.result).to.deep.equal(source);
   });
 
   it('retries after the fetcher returns the wrong byte length', async () => {

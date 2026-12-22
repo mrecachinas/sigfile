@@ -1,16 +1,18 @@
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { BlueFileReader, BlueHeader } from '../src/bluefile';
 import { MatFileReader } from '../src/matfile';
-import { readArrayBuffer } from './helpers';
+import { readArrayBuffer, valuesOf } from './helpers';
 
 // A Blob over `buf` that records each [start, end) it reads.
-function countingBlob(buf, name, reads = []) {
+function countingBlob(buf: ArrayBuffer, name: string) {
   const blob = new Blob([buf]);
-  return {
+  const reads: Array<[number, number]> = [];
+  const counting = {
     name,
     size: buf.byteLength,
     reads,
-    slice(start, end) {
+    slice(start: number, end: number) {
       const part = blob.slice(start, end);
       return {
         arrayBuffer: () => {
@@ -20,16 +22,24 @@ function countingBlob(buf, name, reads = []) {
       };
     },
   };
+  return counting as typeof counting & File;
 }
 
-async function fixture(name) {
+async function fixture(name: string) {
   const buf = await readArrayBuffer(name);
   return { buf, eager: new BlueHeader(buf), blob: countingBlob(buf, name) };
 }
 
 // Serves `buf` with Range support; `respond` can override responses.
-async function withServer(buf, run, respond) {
-  const ranges = [];
+async function withServer(
+  buf: ArrayBuffer,
+  run: (url: string, ranges: Array<string | undefined>) => Promise<void>,
+  respond?: (
+    range: string | undefined,
+    res: ServerResponse,
+  ) => boolean | undefined,
+): Promise<void> {
+  const ranges: Array<string | undefined> = [];
   const server = createServer((req, res) => {
     res.setHeader('Connection', 'close');
     ranges.push(req.headers.range);
@@ -46,19 +56,22 @@ async function withServer(buf, run, respond) {
     });
     res.end(Buffer.from(buf.slice(start, last + 1)));
   });
-  await new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
   try {
-    await run(`http://127.0.0.1:${server.address().port}/dat/file.tmp`, ranges);
+    await run(
+      `http://127.0.0.1:${(server.address() as AddressInfo).port}/dat/file.tmp`,
+      ranges,
+    );
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
 }
 
 // Byte-swap each `size`-byte scalar of the data, and mark the data big-endian.
-function toBigEndianData(buf, size) {
+function toBigEndianData(buf: ArrayBuffer, size: number) {
   const out = buf.slice(0);
   const hdr = new BlueHeader(buf);
   new Uint8Array(out).set([73, 69, 69, 69], 8); // datarep 'IEEE'
@@ -84,7 +97,7 @@ describe('BlueFileReader.read with { lazy: true }', () => {
     const slice = await hdr.getDataSlice(10, 20);
     expect(slice).to.be.instanceOf(Float64Array);
     expect(Array.from(slice)).to.deep.equal(
-      Array.from(eager.dview.subarray(10, 20)),
+      Array.from(eager.dview!.subarray(10, 20)),
     );
     expect(blob.reads).to.deep.equal([
       [0, 512],
@@ -96,7 +109,7 @@ describe('BlueFileReader.read with { lazy: true }', () => {
     const { eager, blob } = await fixture('penny.prm');
     const hdr = await new BlueFileReader().read(blob, null, { lazy: true });
     expect(hdr.ext_header).to.deep.equal(eager.ext_header);
-    expect(Object.keys(hdr.ext_header)).to.have.length(4);
+    expect(Object.keys(hdr.ext_header!)).to.have.length(4);
     expect(hdr.pendingExtHeaderRange()).to.be.null;
     // The header, then exactly [ext_start * 512, + ext_size); no data
     expect(blob.reads).to.deep.equal([
@@ -116,7 +129,7 @@ describe('BlueFileReader.read with { lazy: true }', () => {
     expect(frames).to.be.instanceOf(Float64Array);
     expect(frames.length).to.equal(2 * 128);
     expect(Array.from(frames)).to.deep.equal(
-      Array.from(eager.dview.subarray(2 * 128, 4 * 128)),
+      Array.from(eager.dview!.subarray(2 * 128, 4 * 128)),
     );
     // Past the end is clamped to whole frames
     expect((await hdr.getDataSlice(127, 1000)).length).to.equal(128);
@@ -136,7 +149,7 @@ describe('BlueFileReader.read with { lazy: true }', () => {
       ext_header_type: 'list',
     }).ext_header;
     expect(hdr.ext_header).to.deep.equal(list);
-    expect(list.length).to.equal(Object.keys(eager.ext_header).length);
+    expect(list).to.have.length(Object.keys(eager.ext_header!).length);
     expect(hdr.data_size).to.equal(0);
     expect(hdr.size).to.equal(0);
     expect(blob.reads).to.deep.equal([
@@ -152,26 +165,24 @@ describe('BlueFileReader.read with { lazy: true }', () => {
     const { buf, blob } = await fixture('scalarpacked.tmp');
     // Expected bits come straight from the data bytes, MSB first
     const data = new Uint8Array(buf, 512, 128);
-    const bitAt = (i) => (data[i >> 3] >> (7 - (i & 7))) & 1;
+    const bitAt = (i: number) => (data[i >> 3]! >> (7 - (i & 7))) & 1;
     const hdr = await new BlueFileReader().read(blob, null, { lazy: true });
     expect(hdr.format).to.equal('SP');
     expect(hdr.size).to.equal(128 * 8);
 
-    const expected = (start, end) =>
+    const expected = (start: number, end: number) =>
       Array.from({ length: end - start }, (_, i) => bitAt(start + i));
-    const bits = (arr) =>
-      Array.from({ length: arr.length }, (_, i) => arr.getBit(i));
-
-    for (const [start, end] of [
+    const cases: Array<[number, number]> = [
       [0, 16],
       [3, 21],
       [8, 13],
       [5, 7],
       [1015, 1024],
-    ]) {
+    ];
+    for (const [start, end] of cases) {
       const slice = await hdr.getDataSlice(start, end);
       expect(slice.length).to.equal(end - start);
-      expect(bits(slice)).to.deep.equal(expected(start, end));
+      expect(valuesOf(slice)).to.deep.equal(expected(start, end));
     }
     // The data has both values, so the comparisons above are meaningful
     expect(new Set(expected(0, 1024)).size).to.equal(2);
@@ -191,9 +202,9 @@ describe('BlueFileReader.read with { lazy: true }', () => {
     expect(hdr.littleEndianData).to.be.false;
     const end = Math.min(hdr.size, 50);
     const slice = await hdr.getDataSlice(1, end);
-    expect(slice.constructor).to.equal(eager.dview.constructor);
+    expect(slice.constructor).to.equal(eager.dview!.constructor);
     expect(Array.from(slice)).to.deep.equal(
-      Array.from(eager.dview.subarray(hdr.spa, end * hdr.spa)),
+      Array.from(eager.dview!.subarray(hdr.spa, end * hdr.spa)),
     );
   });
 
@@ -203,6 +214,50 @@ describe('BlueFileReader.read with { lazy: true }', () => {
     await expect(hdr.getDataSlice(-1, 2)).rejects.toThrow(RangeError);
     await expect(hdr.getDataSlice(4, 2)).rejects.toThrow(RangeError);
     await expect(hdr.getDataSlice(0.5, 2)).rejects.toThrow(RangeError);
+  });
+
+  it('does not read anything for an empty packed-bit slice', async () => {
+    const { blob } = await fixture('scalarpacked.tmp');
+    const hdr = await new BlueFileReader().read(blob, null, { lazy: true });
+    const reads = blob.reads.length;
+    expect((await hdr.getDataSlice(5, 5)).length).to.equal(0);
+    expect(blob.reads).to.have.length(reads);
+  });
+
+  // sin.tmp with one header field changed
+  async function patched(patch: (dv: DataView) => void) {
+    const buf = await readArrayBuffer('sin.tmp');
+    patch(new DataView(buf));
+    return new BlueFileReader().read(new Blob([buf]), null, { lazy: true });
+  }
+
+  it.each([
+    1001, 3000,
+  ])('rejects slices of a type %i file, whose element size is unknown', async (type) => {
+    const hdr = await patched((dv) => dv.setUint32(48, type, true));
+    await expect(hdr.getDataSlice(0, 4)).rejects.toThrow(
+      /type 1000 or 2000 .* not type/,
+    );
+  });
+
+  it('rejects slices of data in an unknown representation', async () => {
+    const hdr = await patched((dv) => dv.setUint32(8, 0x56415820)); // 'VAX '
+    await expect(hdr.getDataSlice(0, 4)).rejects.toThrow(
+      'Unsupported Bluefile data representation',
+    );
+  });
+
+  it('rejects a file that ends before its data does', async () => {
+    const buf = (await readArrayBuffer('sin.tmp')).slice(0, 1024);
+    const expected = 'Truncated Bluefile: data ends at byte 33280';
+    await expect(
+      new BlueFileReader().read(new Blob([buf]), null, { lazy: true }),
+    ).rejects.toThrow(expected);
+    await withServer(buf, async (url) => {
+      await expect(
+        new BlueFileReader().read_http(url, null, { lazy: true }),
+      ).rejects.toThrow(expected);
+    });
   });
 
   it('rejects if aborted before opening', async () => {
@@ -222,18 +277,20 @@ describe('BlueFileReader.read with { lazy: true }', () => {
     0, 512,
   ])('rejects promptly when aborted during a local read at byte %i', async (delayedStart) => {
     const { buf, blob } = await fixture('sin.tmp');
+    // Only slice() and arrayBuffer() are used, so a partial Blob will do
+    const target: { slice(start: number, end: number): unknown } = blob;
     const slice = blob.slice.bind(blob);
     let release: (buf: ArrayBuffer) => void = () => {};
     let notifyStarted: () => void = () => {};
-    const started = new Promise((resolve) => {
+    const started = new Promise<void>((resolve) => {
       notifyStarted = resolve;
     });
-    blob.slice = (start, end) => {
+    target.slice = (start, end) => {
       if (start !== delayedStart) return slice(start, end);
       return {
         arrayBuffer: () => {
           notifyStarted();
-          return new Promise((resolve) => {
+          return new Promise<ArrayBuffer>((resolve) => {
             release = resolve;
           });
         },
@@ -288,9 +345,11 @@ describe('BlueFileReader.read with { lazy: true }', () => {
   it('rejects callbacks in lazy mode', async () => {
     const reader = new BlueFileReader();
     await expect(
+      // @ts-expect-error lazy reads don't take a callback
       reader.read(new Blob([]), () => {}, { lazy: true }),
     ).rejects.toThrow(TypeError);
     await expect(
+      // @ts-expect-error lazy reads don't take a callback
       reader.read_http('', () => {}, { lazy: true }),
     ).rejects.toThrow(TypeError);
   });
@@ -313,7 +372,7 @@ describe('BlueFileReader.read_http with { lazy: true }', () => {
 
       const frame = await hdr.getDataSlice(5, 6);
       expect(Array.from(frame)).to.deep.equal(
-        Array.from(eager.dview.subarray(5 * 128, 6 * 128)),
+        Array.from(eager.dview!.subarray(5 * 128, 6 * 128)),
       );
       expect(ranges).to.have.length(3);
       // Only the 64 KiB chunk holding frame 5
@@ -342,7 +401,10 @@ describe('BlueFileReader.read_http with { lazy: true }', () => {
           new BlueFileReader().read_http(url, null, { lazy: true }),
         ).rejects.toThrow('expected 206, got 200');
       },
-      (_, res) => res.end(Buffer.from(buf)) || true,
+      (_, res) => {
+        res.end(Buffer.from(buf));
+        return true;
+      },
     );
   });
 
@@ -373,15 +435,81 @@ describe('BlueFileReader.read_http with { lazy: true }', () => {
   });
 });
 
+describe('BlueFileReader.read_http lazy reads of a changing file', () => {
+  it.each([
+    ['size', 'bytes 512-33279/40000', '"a"'],
+    ['ETag', 'bytes 512-33279/33280', '"b"'],
+  ])('rejects a data response whose %s changed', async (_, range, etag) => {
+    const buf = await readArrayBuffer('sin.tmp');
+    await withServer(
+      buf,
+      async (url) => {
+        const hdr = await new BlueFileReader().read_http(url, null, {
+          lazy: true,
+        });
+        await expect(hdr.getDataSlice(0, 3)).rejects.toThrow(
+          'changed while it was being read',
+        );
+        expect(hdr._chunkedView.cachedChunks).to.equal(0);
+      },
+      (requestRange, res) => {
+        res.setHeader('ETag', '"a"');
+        if (requestRange === 'bytes=0-511') return;
+        res.writeHead(206, { 'Content-Range': range, ETag: etag });
+        res.end(Buffer.from(buf.slice(512)));
+        return true;
+      },
+    );
+  });
+});
+
+describe('BlueFileReader.read_http lazy read cancellation', () => {
+  it('cancels one slice and its request, and leaves the header usable', async () => {
+    const buf = await readArrayBuffer('sin.tmp');
+    let stalled: (res: ServerResponse) => void = () => {};
+    const requested = new Promise<ServerResponse>((resolve) => {
+      stalled = resolve;
+    });
+    let first = true;
+    await withServer(
+      buf,
+      async (url) => {
+        const hdr = await new BlueFileReader().read_http(url, null, {
+          lazy: true,
+        });
+        const controller = new AbortController();
+        const slice = hdr.getDataSlice(0, 10, { signal: controller.signal });
+        const res = await requested;
+        const closed = new Promise((resolve) => res.on('close', resolve));
+        controller.abort();
+        await expect(slice).rejects.toMatchObject({ name: 'AbortError' });
+        await closed;
+
+        expect(Array.from(await hdr.getDataSlice(0, 10))).to.deep.equal(
+          Array.from(new BlueHeader(buf).dview!.subarray(0, 10)),
+        );
+      },
+      (requestRange, res) => {
+        if (requestRange === 'bytes=0-511' || !first) return;
+        first = false;
+        stalled(res); // Never answered
+        return true;
+      },
+    );
+  });
+});
+
 describe('MatFileReader lazy reads', () => {
   it('rejects { lazy: true } without reading', async () => {
     const reader = new MatFileReader();
     const blob = countingBlob(await readArrayBuffer('sin.mat'), 'sin.mat');
+    // @ts-expect-error only BlueFileReader supports lazy reads
     await expect(reader.read(blob, null, { lazy: true })).rejects.toThrow(
       'Lazy reads are only supported by BlueFileReader',
     );
     expect(blob.reads).to.deep.equal([]);
     await expect(
+      // @ts-expect-error only BlueFileReader supports lazy reads
       reader.read_http('http://127.0.0.1:1/sin.mat', null, { lazy: true }),
     ).rejects.toThrow('Lazy reads are only supported by BlueFileReader');
   });

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "sigfile",
+  "entryPoints": [
+    "src/index.ts",
+    "src/bluefile.ts",
+    "src/matfile.ts",
+    "src/basefilereader.ts",
+    "src/bitarray.ts"
+  ],
+  "tsconfig": "tsconfig.build.json",
+  "excludeInternal": true,
+  "excludePrivate": true,
+  "treatWarningsAsErrors": true,
+  "validation": { "notExported": false }
+}

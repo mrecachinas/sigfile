@@ -1,26 +1,51 @@
 import { readFile as fsReadFile } from 'node:fs/promises';
+import type { OnLoadCallback } from '../src/basefilereader';
 
 export const DATA_DIR = './tests/dat';
 
 /**
  * Read a test data file into a standalone ArrayBuffer.
  */
-export async function readArrayBuffer(name) {
+export async function readArrayBuffer(name: string): Promise<ArrayBuffer> {
   const data = await fsReadFile(`${DATA_DIR}/${name}`);
   return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
 }
 
 /**
+ * Start a read and resolve with the arguments it passes to onload. Both are
+ * typed as if set, though a read sets only one; tests assert which.
+ */
+export function onloadArgs<T>(
+  read: (onload: OnLoadCallback<T>) => void,
+): Promise<[hdr: T, err: Error]> {
+  return new Promise((resolve) => {
+    read((...args) => resolve(args as [T, Error]));
+  });
+}
+
+/** The values of a dview as plain numbers. */
+export function valuesOf(
+  dview: { length: number; [index: number]: number | undefined } | undefined,
+): number[] {
+  return Array.from(dview as ArrayLike<number>);
+}
+
+/**
  * Read a test data file into a File, as from a browser file input.
  */
-export async function readFile(name) {
+export async function readFile(name: string): Promise<File> {
   return new File([await fsReadFile(`${DATA_DIR}/${name}`)], name);
 }
 
-const WIDTHS = { I: 2, L: 4, X: 8, F: 4, D: 8 };
+const WIDTHS: Record<string, number> = { I: 2, L: 4, X: 8, F: 4, D: 8 };
 
-function swapInPlace(bytes, offset, byteLength, width) {
-  if (!(width > 1)) return;
+function swapInPlace(
+  bytes: Uint8Array,
+  offset: number,
+  byteLength: number,
+  width = 1,
+): void {
+  if (width <= 1) return;
   for (let i = offset; i < offset + byteLength; i += width) {
     bytes.subarray(i, i + width).reverse();
   }
@@ -28,7 +53,7 @@ function swapInPlace(bytes, offset, byteLength, width) {
 
 // Bluefile header numeric fields as [offset, width], from the X-Midas layout
 // (see REDHAWK's bluefile.py). The type 1000 and 2000 adjuncts share widths.
-const BLUE_HEADER_FIELDS = [
+const BLUE_HEADER_FIELDS: Array<[number, number]> = [
   [12, 4],
   [16, 4],
   [20, 4],
@@ -70,11 +95,14 @@ const BLUE_HEADER_FIELDS = [
  * the header and extended header keywords when `header` is set, and the
  * data when `data` is set.
  */
-export function bluefileToBigEndian(buf, { header = true, data = true } = {}) {
+export function bluefileToBigEndian(
+  buf: ArrayBuffer,
+  { header = true, data = true } = {},
+): ArrayBuffer {
   const out = buf.slice(0);
   const bytes = new Uint8Array(out);
   const dv = new DataView(buf);
-  const ascii = (offset, str) =>
+  const ascii = (offset: number, str: string) =>
     bytes.set(
       str.split('').map((c) => c.charCodeAt(0)),
       offset,
@@ -89,7 +117,7 @@ export function bluefileToBigEndian(buf, { header = true, data = true } = {}) {
     for (let ii = 0; ii < extSize; ) {
       const lkey = dv.getUint32(extStart + ii, true);
       const lextra = dv.getInt16(extStart + ii + 4, true);
-      const format = String.fromCharCode(bytes[extStart + ii + 7]);
+      const format = String.fromCharCode(bytes[extStart + ii + 7]!);
       swapInPlace(bytes, extStart + ii, 4, 4);
       swapInPlace(bytes, extStart + ii + 4, 2, 2);
       swapInPlace(bytes, extStart + ii + 8, lkey - lextra, WIDTHS[format]);
@@ -98,7 +126,7 @@ export function bluefileToBigEndian(buf, { header = true, data = true } = {}) {
   }
   if (data) {
     ascii(8, 'IEEE');
-    const format = String.fromCharCode(bytes[53]);
+    const format = String.fromCharCode(bytes[53]!);
     const start = dv.getFloat64(32, true);
     const size = Math.min(dv.getFloat64(40, true), buf.byteLength - start);
     swapInPlace(bytes, start, size, WIDTHS[format]);
@@ -106,7 +134,7 @@ export function bluefileToBigEndian(buf, { header = true, data = true } = {}) {
   return out;
 }
 
-const MAT_WIDTHS = {
+const MAT_WIDTHS: Record<number, number> = {
   3: 2,
   4: 2,
   5: 4,
@@ -119,7 +147,12 @@ const MAT_WIDTHS = {
   18: 4,
 };
 
-function matElementsToBigEndian(dv, bytes, offset, end) {
+function matElementsToBigEndian(
+  dv: DataView,
+  bytes: Uint8Array,
+  offset: number,
+  end: number,
+): void {
   while (offset < end) {
     const word = dv.getUint32(offset, true);
     const smallBytes = word >>> 16;
@@ -140,7 +173,7 @@ function matElementsToBigEndian(dv, bytes, offset, end) {
 /**
  * Convert a little-endian ('IM') Level 5 MAT-file to big-endian ('MI').
  */
-export function matToBigEndian(buf) {
+export function matToBigEndian(buf: ArrayBuffer): ArrayBuffer {
   const out = buf.slice(0);
   const bytes = new Uint8Array(out);
   swapInPlace(bytes, 124, 2, 2);

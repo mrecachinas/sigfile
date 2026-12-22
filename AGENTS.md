@@ -21,7 +21,7 @@ published package has no Node.js requirement of its own.
 | Coverage | `npm run test:coverage` (lcov in `coverage/`) |
 | Format and lint, fixing files | `npm run lint` |
 | Format and lint, check only | `npm run lint:check` |
-| Type-check `src/` | `npm run typecheck` |
+| Type-check `src/` and the tests | `npm run typecheck` |
 | Build `dist/` | `npm run build:prod` (minified) or `npm run build:dev` |
 | Check `dist/` syntax | `npm run check:dist` (after a build) |
 | Test the packed tarball | `npm run test:package` |
@@ -32,20 +32,21 @@ CI (`.github/workflows/nodejs.yml`) runs this on Node.js 22 and 24. Run it
 before finishing a change:
 
 ```sh
-npm run lint:check && npm run typecheck && npm run build:prod && npm run check:dist && npm run test:coverage && npm run test:package
+npm run lint:check && npm run typecheck && npm run build:prod && npm run check:dist && npm run test:coverage && npm run test:package && npm run generate-docs
 ```
 
 ## Layout
 
 - `src/`: the TypeScript library. `index.ts` exports `bluefile`, `matfile`,
   and `version`. `basefilereader.ts` holds the readers shared by both formats:
-  `read`, `readheader`, and `read_http`. `lazyblue.ts` and
-  `chunked-dataview.ts` implement lazy Bluefile reads.
+  `read`, `readheader`, and `read_http`. `lazyblue.ts`,
+  `chunked-dataview.ts`, and `abort.ts` implement lazy Bluefile reads.
 - `types/`: declarations generated from `src/` by `npm run build:types`
-  (`tsgo -p tsconfig.build.json`, then `scripts/write-type-entries.mjs`, which
+  (`tsc -p tsconfig.build.json`, then `scripts/write-type-entries.mjs`, which
   adds the `*.d.mts` ESM entry points and `sigfile.d.ts`).
 - `tests/`: Vitest suites, `helpers.ts`, the test HTTP server
-  (`http-server-setup.ts`), and fixtures (`dat/`).
+  (`http-server-setup.ts`), and fixtures (`dat/`, including the MAT fixture
+  generator `dat/make_mat_fixtures.py`).
 - `rollup.config.mjs` builds `dist/`: shared-chunk ESM (`*.mjs`) and CommonJS
   (`*.cjs`) builds, plus standalone UMD bundles (`sigfile.js`, `bluefile.js`,
   `matfile.js`). The version comes from `package.json` at build time through
@@ -125,6 +126,56 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
   `package.json`, check the packed tarball:
   `npm run test:package`.
 
+## File formats
+
+### Bluefiles
+
+- The header (`headrep`) and data (`datarep`) can each be little-endian
+  (`EEEI`) or big-endian (`IEEE`). `_checkDataRep` rejects any other
+  `datarep` before data is read.
+- `setData` views data in the host's byte order in place, and copies data in
+  the other order through `util.swapBytes`. Keep the host-order path
+  copy-free: SigPlot's streaming mode depends on it, and
+  `tests/blueheader.nodetest.ts` checks both paths.
+- Packed-bit (`SP`) data is a `BitArray` covering only the data section:
+  `new BitArray(buf, byteOffset, length)`, with `length` in bits. `length`
+  is the logical bit count, so padding in the last byte isn't data. Inside
+  `BitArray` methods `this` is the Proxy, so read `this.u8` once before a loop.
+- `setData(buf, 0, end)` is an explicit range: test `offset` and `data_end`
+  against `null`, never for falsiness.
+
+### MAT-files
+
+- `MatHeader` parses the first variable in a Level 5 MAT-file. `_readTag`
+  reads a data element tag in either the normal or the small format.
+  `_readMatrix` reads an array's flags, dimensions, name, and values.
+  `_readSparse` expands sparse arrays to dense. `_readValues` converts stored
+  values to the array's MATLAB class, since MATLAB may store them in a
+  smaller type.
+- Treat every length in the file as untrusted. `_readTag` bounds each tag by
+  its enclosing element, and the value count must match the product of
+  `dims` (imaginary too). `_readSparse` validates `ir`/`jc` and refuses to
+  expand past `MatHeader.MAX_DENSE_ELEMENTS`, since a small sparse file can
+  describe a huge dense array.
+- `miUTF8` char data is decoded by `_decodeUtf8` to UTF-16 code units, like
+  MATLAB's `char`, or to code points if the dimensions count those, as scipy's
+  do. Don't use `TextDecoder`, which isn't in older targets and
+  replaces invalid bytes silently.
+- `{ header_only: true }` (used by `readheader`) parses flags, `dims`, and
+  name and sets `size`, without reading values.
+- `dview` must stay a flat typed array of real values in column-major order,
+  because SigPlot plots it directly. Put new information in separate
+  properties, as `dims`, `dviewImag`, and the flags are.
+- Compressed (`miCOMPRESSED`, `save -v7`, MATLAB's default) and v7.3 (HDF5)
+  files throw an error by design. Supporting `-v7` would mean bundling a zlib
+  implementation, since the browser's `DecompressionStream` is asynchronous
+  and `new MatHeader(buf)` is not; we decided against adding that dependency.
+- 64-bit integers are read by `getInt64` and `getUint64` in `util.ts` as two
+  32-bit halves, without `BigInt`. Values beyond 2^53 become `Infinity` or
+  `-Infinity`. `toSafeNumber` doesn't warn; callers count the infinite
+  values and warn once per array or extended header, since warning per value
+  stalls large reads.
+
 ## Testing
 
 - Vitest runs with globals (`describe`, `it`, `expect`, `vi`). Assertions mix
@@ -140,13 +191,24 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
   `EADDRINUSE`.
 - `tests/helpers.ts` loads fixtures: `readArrayBuffer(name)` returns an
   `ArrayBuffer`, and `readFile(name)` returns a `File`, as a file input would.
+- MAT fixtures come from `python3 tests/dat/make_mat_fixtures.py`, run from
+  the repository root (needs numpy and scipy). Rerunning it rewrites every
+  fixture that scipy writes, because scipy puts the creation time in each
+  header, so commit only the fixtures you meant to change. `sin.mat` came from
+  MATLAB and isn't generated.
+- Big-endian fixtures aren't committed. `bluefileToBigEndian` and
+  `matToBigEndian` in `tests/helpers.ts` convert the little-endian fixtures at
+  test time. The parser tests trust these converters, so if you change them,
+  check their output independently: `scipy.io.loadmat` must read a converted
+  MAT-file identically to the original, and a converted bluefile must match
+  the X-Midas header layout (documented in REDHAWK's `bluefile.py`).
 - jsdom drops errors thrown from `FileReader` event handlers, unlike browsers.
   To test that such an error propagates, stub `FileReader` with
   `vi.stubGlobal` and call its `onload` yourself (see
   `tests/basefilereader.browsertest.ts`).
-- `npm run typecheck` covers `src/` only; the tests aren't type-checked.
-  Public types are checked by `npm run test:package`, which compiles a
-  consumer file against the packed tarball.
+- `npm run typecheck` covers `src/` and the tests. Public types are also
+  checked by `npm run test:package`, which compiles a consumer file against
+  the packed tarball.
 - Tests import from `src/`, so they don't exercise the Babel output. After
   build changes, also run the suites against `dist/`: use a temporary Vitest
   config that aliases `../src/index`, `../src/bluefile`, and `../src/matfile`
@@ -156,10 +218,11 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
 
 - Biome formats and lints the repository (`biome.json`). Prefix
   intentionally unused variables and arguments with `_`.
-- Keep the TSDoc comments in `src/` current. `npm run generate-docs` still
-  runs JSDoc, which can't parse TypeScript, so it doesn't yet produce API docs
-  for `src/`.
-- New code should throw `Error` objects. Some older code throws strings.
+- TypeDoc generates the API docs from the TSDoc comments in `src/`
+  (`typedoc.json`). Keep them current; a documentation warning fails CI.
+- TypeScript stays on 5.x: TypeDoc needs its JavaScript API, and
+  `test:package` checks `moduleResolution: node10`, which newer versions drop.
+- Throw `Error` objects, not strings.
 
 ## Releasing
 

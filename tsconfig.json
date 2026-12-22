@@ -8,11 +8,11 @@
     "useDefineForClassFields": false,
     "noUncheckedIndexedAccess": true,
     "esModuleInterop": true,
-    "outDir": "./dist",
-    "sourceMap": true,
+    "noEmit": true,
+    "types": ["node", "vitest/globals"],
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts"],
+  "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"],
   "exclude": ["node_modules", "dist"]
 }

@@ -55,6 +55,15 @@ describe(`ChunkedDataView, ${RTT_MS} ms simulated RTT, 64 KiB chunks`, () => {
   );
 
   bench(
+    'one 64 MiB getRange',
+    async () => {
+      const view = makeView('one 64 MiB getRange', 64 * MiB);
+      await view.getRange(0, 64 * MiB);
+    },
+    { iterations: 3, warmupIterations: 0 },
+  );
+
+  bench(
     '8 concurrent getRange of the same 1 MiB',
     async () => {
       const view = makeView('8 concurrent 1 MiB', 4 * MiB);

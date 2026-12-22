@@ -21,7 +21,7 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
-      reportsDirectory: './coverage',
+      reporter: ['text', 'lcov'],
     },
   },
 });

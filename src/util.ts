@@ -52,6 +52,19 @@ function endianness(): 'LE' | 'BE' {
 }
 
 /**
+ * Whether `buf` is an ArrayBuffer or SharedArrayBuffer. Doesn't use
+ * instanceof, which fails for buffers from another realm (iframes, jsdom).
+ *
+ * @private
+ */
+function isArrayBuffer(buf: unknown): buf is ArrayBuffer {
+  const type = Object.prototype.toString.call(buf);
+  return (
+    type === '[object ArrayBuffer]' || type === '[object SharedArrayBuffer]'
+  );
+}
+
+/**
  * Clamp a 64-bit integer value to what a JS number can represent exactly,
  * returning +/-Infinity when it doesn't fit. Callers that read many values
  * count the infinite results and warn once, rather than once per value.
@@ -70,7 +83,6 @@ function toSafeNumber(value: number): number {
  * Returns the 64-bit integer from the data buffer at
  * the requested offset.
  *
- * @memberOf util
  * @param dataView - Data buffer
  * @param index - The byte offset into the data buffer
  * @param littleEndian - The endianness of the data
@@ -94,7 +106,6 @@ function getInt64(
  * Returns the unsigned 64-bit integer from the data buffer at
  * the requested offset.
  *
- * @memberOf util
  * @param dataView - Data buffer
  * @param index - The byte offset into the data buffer
  * @param littleEndian - The endianness of the data
@@ -118,10 +129,10 @@ function getUint64(
  * of `buf`, into a new ArrayBuffer with the byte order of every element
  * reversed. Used to read data whose endianness differs from the host's.
  *
- * @memberOf util
  * @param buf - Source buffer
  * @param offset - Byte offset of the first element
- * @param count - Number of elements
+ * @param count - Number of elements; a partial element is dropped, as
+ *   typed array constructors do
  * @param width - Bytes per element (2, 4, or 8)
  * @returns A new buffer holding the byte-swapped elements
  */
@@ -131,7 +142,7 @@ function swapBytes(
   count: number,
   width: number,
 ): ArrayBuffer {
-  const byteLength = count * width;
+  const byteLength = Math.floor(count) * width;
   const src = new DataView(buf, offset, byteLength);
   const out = new ArrayBuffer(byteLength);
   const dst = new DataView(out);
@@ -181,66 +192,26 @@ function update(
   return dst;
 }
 
-function applySupportsTypedArray(): boolean {
-  try {
-    const uintbuf = new Uint8Array(new ArrayBuffer(4));
-    uintbuf[0] = 66;
-    uintbuf[1] = 76;
-    uintbuf[2] = 85;
-    uintbuf[3] = 69;
-    const test = String.fromCharCode.apply(
-      null,
-      uintbuf as unknown as number[],
-    );
-    if (test !== 'BLUE') {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-  return true;
-}
-
-let _applySupportsTypedArray: boolean | undefined;
-
-// Bytes per String.fromCharCode.apply call; larger arguments can overflow
-// the stack.
-const AB2STR_CHUNK = 8192;
-
-function ab2str(buf: ArrayBuffer | ArrayLike<number>, apply?: boolean): string {
-  const uintbuf = new Uint8Array(buf as ArrayBuffer);
-  if (typeof _applySupportsTypedArray === 'undefined') {
-    if (apply !== undefined) {
-      _applySupportsTypedArray = apply;
-    } else {
-      _applySupportsTypedArray = applySupportsTypedArray();
-    }
-  }
+/**
+ * Convert a buffer to a string by mapping each byte to the same code unit.
+ *
+ * @param buf - Data buffer
+ * @returns The string representation of the data buffer
+ */
+function ab2str(buf: ArrayBuffer | ArrayLike<number>): string {
+  const uintbuf = new Uint8Array(buf);
+  // Chunk to stay under engine argument limits. apply() takes the typed
+  // array directly; spreading it goes through the much slower iterator.
+  const CHUNK_SIZE = 8192;
   let result = '';
-  if (_applySupportsTypedArray) {
-    for (let i = 0; i < uintbuf.length; i += AB2STR_CHUNK) {
-      result += String.fromCharCode.apply(
-        null,
-        uintbuf.subarray(i, i + AB2STR_CHUNK) as unknown as number[],
-      );
-    }
-  } else {
-    for (let i = 0; i < uintbuf.length; i++) {
-      result += String.fromCharCode(uintbuf[i]!);
-    }
+  for (let i = 0; i < uintbuf.length; i += CHUNK_SIZE) {
+    result += String.fromCharCode.apply(
+      null,
+      uintbuf.subarray(i, i + CHUNK_SIZE) as unknown as number[],
+    );
   }
   return result;
 }
-
-// Expose the internal flag for testing
-Object.defineProperty(ab2str, '_applySupportsTypedArray', {
-  get(): boolean | undefined {
-    return _applySupportsTypedArray;
-  },
-  set(val: boolean | undefined) {
-    _applySupportsTypedArray = val;
-  },
-});
 
 function str2ab(str: string): ArrayBuffer {
   const buf = new ArrayBuffer(str.length * 2);
@@ -291,10 +262,10 @@ function parseURL(url: string): ParsedURL {
 
 export {
   ab2str,
-  applySupportsTypedArray,
   endianness,
   getInt64,
   getUint64,
+  isArrayBuffer,
   parseURL,
   pow2,
   str2ab,
