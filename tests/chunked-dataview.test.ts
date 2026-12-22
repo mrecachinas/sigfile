@@ -2,13 +2,13 @@ import { ChunkedDataView } from '../src/chunked-dataview';
 
 describe('ChunkedDataView', () => {
   // Helper: create a fetcher backed by an ArrayBuffer
-  function bufferFetcher(sourceBuf) {
-    return (start, end) => {
+  function bufferFetcher(sourceBuf: ArrayBuffer) {
+    return (start: number, end: number) => {
       return Promise.resolve(sourceBuf.slice(start, end));
     };
   }
 
-  function createTestBuffer(size) {
+  function createTestBuffer(size: number) {
     const buf = new ArrayBuffer(size);
     const u8 = new Uint8Array(buf);
     for (let i = 0; i < size; i++) {
@@ -77,9 +77,9 @@ describe('ChunkedDataView', () => {
   });
 
   // A view of `size` bytes in 16-byte chunks that records its fetches
-  function recordingView(size) {
+  function recordingView(size: number) {
     const source = createTestBuffer(size);
-    const calls = [];
+    const calls: Array<[number, number]> = [];
     const view = new ChunkedDataView({
       fetcher: (start, end) => {
         calls.push([start, end]);
@@ -124,7 +124,7 @@ describe('ChunkedDataView', () => {
   });
 
   it('coalesces consecutive misses without refetching a cached chunk between them', async () => {
-    const calls = [];
+    const calls: Array<[number, number]> = [];
     const source = createTestBuffer(80);
     const cdv = new ChunkedDataView({
       fetcher: (start, end) => {
@@ -145,7 +145,7 @@ describe('ChunkedDataView', () => {
   });
 
   it('shares overlapping reads in flight and retries a failed batch', async () => {
-    const calls = [];
+    const calls: Array<[number, number]> = [];
     const source = createTestBuffer(64);
     const error = new Error('Read failed');
     const cdv = new ChunkedDataView({
@@ -181,9 +181,9 @@ describe('ChunkedDataView', () => {
 
   it('cancels a shared fetch only once every caller has aborted', async () => {
     const source = createTestBuffer(16);
-    const fetches = [];
+    const fetches: Array<{ signal: AbortSignal; finish: () => void }> = [];
     const cdv = new ChunkedDataView({
-      fetcher: (start, end, signal) =>
+      fetcher: (_start, _end, signal) =>
         new Promise((resolve, reject) => {
           fetches.push({ signal, finish: () => resolve(source.slice()) });
           signal.addEventListener('abort', () => reject(signal.reason));
@@ -201,16 +201,16 @@ describe('ChunkedDataView', () => {
     a.controller.abort();
     await expect(a.result).rejects.toMatchObject(aborted);
     expect(fetches).to.have.length(1);
-    expect(fetches[0].signal.aborted).to.be.false;
+    expect(fetches[0]!.signal.aborted).to.be.false;
     b.controller.abort();
     await expect(b.result).rejects.toMatchObject(aborted);
-    expect(fetches[0].signal.aborted).to.be.true;
+    expect(fetches[0]!.signal.aborted).to.be.true;
 
     // A later read starts over instead of joining the cancelled fetch
     const c = read();
     await Promise.resolve();
     expect(fetches).to.have.length(2);
-    fetches[1].finish();
+    fetches[1]!.finish();
     expect(await c.result).to.deep.equal(source);
   });
 
@@ -235,7 +235,7 @@ describe('ChunkedDataView', () => {
   });
 
   it('does not repopulate the cache from a read that was pending when cleared', async () => {
-    let completeRead;
+    let completeRead: (buf: ArrayBuffer) => void = () => {};
     const cdv = new ChunkedDataView({
       fetcher: () =>
         new Promise((resolve) => {

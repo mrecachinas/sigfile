@@ -43,6 +43,18 @@ fs.readFile('./tests/dat/ramp.tmp', function(err, buf) {
 });
 ```
 
+### Script tag
+
+`dist/sigfile.js`, `dist/bluefile.js`, and `dist/matfile.js` are standalone
+ES5 UMD bundles that define the `sigfile`, `bluefile`, and `matfile` globals:
+
+```html
+<script src="node_modules/sigfile/dist/sigfile.js"></script>
+<script>
+  const reader = new sigfile.bluefile.BlueFileReader();
+</script>
+```
+
 ### Browser (HTTP)
 
 ```javascript

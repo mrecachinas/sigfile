@@ -1,12 +1,12 @@
-import { matToBigEndian, readArrayBuffer } from './helpers';
-import { MatHeader, MatFileReader } from '../src/matfile';
+import { MatFileReader, MatHeader, type MatTypedArray } from '../src/matfile';
+import { matToBigEndian, readArrayBuffer, valuesOf } from './helpers';
 
 describe('MatHeader', () => {
   it('should parse the mat-file header from buffer', async () => {
     const buf = await readArrayBuffer('sin.mat');
     const hdr = new MatHeader(buf);
 
-    expect(hdr.buf.byteLength).to.equal(16208);
+    expect(hdr.buf!.byteLength).to.equal(16208);
     expect(hdr.version).to.equal(256);
     expect(hdr.versionName).to.equal('MAT-file');
     expect(hdr.datarep).to.equal('IM');
@@ -20,11 +20,11 @@ describe('MatHeader', () => {
     const hdr = new MatHeader(buf);
 
     expect(hdr.dview).to.not.be.undefined;
-    expect(hdr.dview.length).to.be.greaterThan(0);
+    expect(hdr.dview!.length).to.be.greaterThan(0);
     // Sine wave values should be in [-1, 1]
-    for (let i = 0; i < hdr.dview.length; i++) {
-      expect(hdr.dview[i]).to.be.at.least(-1.0);
-      expect(hdr.dview[i]).to.be.at.most(1.0);
+    for (let i = 0; i < hdr.dview!.length; i++) {
+      expect(hdr.dview![i]).to.be.at.least(-1.0);
+      expect(hdr.dview![i]).to.be.at.most(1.0);
     }
   });
 
@@ -92,8 +92,8 @@ describe('MatHeader data elements', () => {
   });
 
   // Column-major order, as MATLAB stores arrays
-  const columnMajor = (dims, value) => {
-    const out = [];
+  const columnMajor = (dims: number[], value: (index: number[]) => number) => {
+    const out: number[] = [];
     const index = new Array(dims.length).fill(0);
     const total = dims.reduce((a, b) => a * b, 1);
     for (let n = 0; n < total; n++) {
@@ -104,14 +104,25 @@ describe('MatHeader data elements', () => {
     }
     return out;
   };
-  const dense = (length, entries) => {
-    const out = new Array(length).fill(0);
-    for (const [i, v] of Object.entries(entries)) out[i] = v;
+  const dense = (length: number, entries: Record<number, number>) => {
+    const out: number[] = new Array(length).fill(0);
+    for (const [i, v] of Object.entries(entries)) out[Number(i)] = v;
     return out;
   };
 
   // Expected values mirror tests/dat/make_mat_fixtures.py
-  const CASES = {
+  interface Expected {
+    arrayName?: string;
+    arrayClassName?: string;
+    dims?: number[];
+    complex?: boolean;
+    global?: boolean;
+    logical?: boolean;
+    type?: new (n: number) => MatTypedArray;
+    dview?: number[];
+    dviewImag?: number[];
+  }
+  const CASES: Record<string, Expected> = {
     'sin.mat': {
       arrayName: 'test_array',
       arrayClassName: 'mxDOUBLE_CLASS',
@@ -141,12 +152,12 @@ describe('MatHeader data elements', () => {
     'matrix.mat': {
       dims: [3, 4],
       type: Float64Array,
-      dview: columnMajor([3, 4], ([r, c]) => r * 4 + c),
+      dview: columnMajor([3, 4], ([r, c]) => r! * 4 + c!),
     },
     'ndarray.mat': {
       dims: [2, 3, 4],
       type: Float64Array,
-      dview: columnMajor([2, 3, 4], ([i, j, k]) => i * 12 + j * 4 + k),
+      dview: columnMajor([2, 3, 4], ([i, j, k]) => i! * 12 + j! * 4 + k!),
     },
     'sparse.mat': {
       arrayClassName: 'mxSPARSE_CLASS',
@@ -172,12 +183,12 @@ describe('MatHeader data elements', () => {
     'int64.mat': {
       arrayClassName: 'mxINT64_CLASS',
       type: Float64Array,
-      dview: [-1, -Math.pow(2, 40), Math.pow(2, 40) + 7],
+      dview: [-1, -(2 ** 40), 2 ** 40 + 7],
     },
     'uint64.mat': {
       arrayClassName: 'mxUINT64_CLASS',
       type: Float64Array,
-      dview: [1, Math.pow(2, 32) + 5, Infinity],
+      dview: [1, 2 ** 32 + 5, Infinity],
     },
     'char_emoji.mat': {
       arrayClassName: 'mxCHAR_CLASS',
@@ -210,10 +221,9 @@ describe('MatHeader data elements', () => {
         expect(hdr.global).to.equal(!!expected.global);
         expect(hdr.logical).to.equal(!!expected.logical);
         if (expected.type) expect(hdr.dview).to.be.instanceOf(expected.type);
-        if (expected.dview)
-          expect(Array.from(hdr.dview)).to.eql(expected.dview);
+        if (expected.dview) expect(valuesOf(hdr.dview)).to.eql(expected.dview);
         if (expected.dviewImag) {
-          expect(Array.from(hdr.dviewImag)).to.eql(expected.dviewImag);
+          expect(valuesOf(hdr.dviewImag)).to.eql(expected.dviewImag);
         } else {
           expect(hdr.dviewImag).to.be.undefined;
         }
@@ -225,13 +235,13 @@ describe('MatHeader data elements', () => {
     const buf = await readArrayBuffer('sin.mat');
     const le = new MatHeader(buf);
     const be = new MatHeader(matToBigEndian(buf));
-    expect(Array.from(be.dview)).to.eql(Array.from(le.dview));
+    expect(valuesOf(be.dview)).to.eql(valuesOf(le.dview));
   });
 
   it('should read char arrays as character codes', async () => {
     const hdr = new MatHeader(await readArrayBuffer('char.mat'));
     expect(hdr.arrayClassName).to.equal('mxCHAR_CLASS');
-    expect(String.fromCharCode.apply(null, hdr.dview)).to.equal('hello');
+    expect(String.fromCharCode(...valuesOf(hdr.dview))).to.equal('hello');
   });
 
   it('should reject compressed MAT-files with a clear error', async () => {
@@ -300,7 +310,7 @@ describe('MatHeader data elements', () => {
     // The values element is the last 8 bytes; setData takes a 1-based index
     hdr.setData(buf, new DataView(buf), buf.byteLength - 8 + 1, true);
     expect(hdr.dview).to.be.instanceOf(Uint8Array);
-    expect(Array.from(hdr.dview)).to.eql([1, 2, 250]);
+    expect(valuesOf(hdr.dview)).to.eql([1, 2, 250]);
     expect(hdr.size).to.equal(3);
   });
 
@@ -330,7 +340,7 @@ describe('MatHeader data elements', () => {
   });
   // Builds a little-endian level 5 MAT-file holding one miMATRIX
   const MI = { INT8: 1, INT32: 5, UINT32: 6, DOUBLE: 9, UINT64: 13, UTF8: 16 };
-  const element = (type, bytes) => {
+  const element = (type: number, bytes: Uint8Array) => {
     const padded = Math.ceil(bytes.length / 8) * 8;
     const out = new Uint8Array(8 + padded);
     const dv = new DataView(out.buffer);
@@ -339,8 +349,11 @@ describe('MatHeader data elements', () => {
     out.set(bytes, 8);
     return out;
   };
-  const bytesOf = (Type, values) => new Uint8Array(new Type(values).buffer);
-  const concat = (parts) => {
+  const bytesOf = (
+    Type: new (values: number[]) => { buffer: ArrayBuffer },
+    values: number[],
+  ) => new Uint8Array(new Type(values).buffer);
+  const concat = (parts: Uint8Array[]) => {
     const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
     let at = 0;
     for (const p of parts) {
@@ -349,7 +362,17 @@ describe('MatHeader data elements', () => {
     }
     return out;
   };
-  const makeMat = ({ cls, complex = false, dims, values }) => {
+  const makeMat = ({
+    cls,
+    complex = false,
+    dims,
+    values,
+  }: {
+    cls: number;
+    complex?: boolean;
+    dims: number[];
+    values: Array<[type: number, bytes: Uint8Array]>;
+  }) => {
     const flags = cls | (complex ? 0x0800 : 0);
     const matrix = concat([
       element(MI.UINT32, bytesOf(Uint32Array, [flags, 0])),
@@ -363,14 +386,17 @@ describe('MatHeader data elements', () => {
     header.set(new TextEncoder().encode('IM'), 126);
     return concat([header, element(14, matrix)]).buffer;
   };
-  const doubles = (values) => [MI.DOUBLE, bytesOf(Float64Array, values)];
+  const doubles = (values: number[]): [number, Uint8Array] => [
+    MI.DOUBLE,
+    bytesOf(Float64Array, values),
+  ];
   const mxDOUBLE = 6;
 
   it('should read a hand-built MAT-file', () => {
     const hdr = new MatHeader(
       makeMat({ cls: mxDOUBLE, dims: [1, 2], values: [doubles([3, 4])] }),
     );
-    expect(Array.from(hdr.dview)).to.eql([3, 4]);
+    expect(valuesOf(hdr.dview)).to.eql([3, 4]);
     expect(hdr.size).to.equal(2);
   });
 
@@ -383,8 +409,8 @@ describe('MatHeader data elements', () => {
         values: [[MI.UTF8, new TextEncoder().encode(text)]],
       }),
     );
-    expect(String.fromCharCode(...hdr.dview)).to.equal(text);
-    expect(hdr.dview.length).to.equal(4);
+    expect(String.fromCharCode(...valuesOf(hdr.dview))).to.equal(text);
+    expect(hdr.dview!.length).to.equal(4);
   });
 
   it('should reject invalid UTF-8 char data', () => {
@@ -447,7 +473,7 @@ describe('MatHeader data elements', () => {
     const hdr = new MatHeader(buf, { header_only: true });
     const full = new MatHeader(await readArrayBuffer('sin.mat'));
     expect(hdr.dview).to.be.undefined;
-    expect(hdr.size).to.equal(full.dview.length);
+    expect(hdr.size).to.equal(full.dview!.length);
     expect(hdr.dims).to.eql(full.dims);
   });
 
@@ -456,10 +482,10 @@ describe('MatHeader data elements', () => {
     const full = new MatHeader(buf);
     const limit = MatHeader.MAX_DENSE_ELEMENTS;
     try {
-      MatHeader.MAX_DENSE_ELEMENTS = full.dview.length - 1;
+      MatHeader.MAX_DENSE_ELEMENTS = full.dview!.length - 1;
       expect(() => new MatHeader(buf)).to.throw(/MAX_DENSE_ELEMENTS/);
-      MatHeader.MAX_DENSE_ELEMENTS = full.dview.length;
-      expect(new MatHeader(buf).dview.length).to.equal(full.dview.length);
+      MatHeader.MAX_DENSE_ELEMENTS = full.dview!.length;
+      expect(new MatHeader(buf).dview!.length).to.equal(full.dview!.length);
     } finally {
       MatHeader.MAX_DENSE_ELEMENTS = limit;
     }
@@ -470,7 +496,7 @@ describe('MatHeader data elements', () => {
     const full = new MatHeader(buf);
     const limit = MatHeader.MAX_DENSE_ELEMENTS;
     try {
-      MatHeader.MAX_DENSE_ELEMENTS = full.dview.length;
+      MatHeader.MAX_DENSE_ELEMENTS = full.dview!.length;
       expect(() => new MatHeader(buf)).to.throw(/MAX_DENSE_ELEMENTS/);
     } finally {
       MatHeader.MAX_DENSE_ELEMENTS = limit;
@@ -486,8 +512,8 @@ describe('MatHeader data elements', () => {
         values: [[MI.UINT64, new Uint8Array(big.buffer)]],
       }),
     );
-    expect(hdr.dview[0]).to.equal(Infinity);
+    expect(hdr.dview![0]).to.equal(Infinity);
     expect(console.warn).toHaveBeenCalledTimes(1);
-    expect(console.warn.mock.calls[0][0]).to.contain('1000 64-bit');
+    expect(vi.mocked(console.warn).mock.calls[0]![0]).to.contain('1000 64-bit');
   });
 });

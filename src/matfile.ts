@@ -1,6 +1,6 @@
 /**
  * @license
- * File: matfile.js
+ * File: matfile.ts
  * Copyright (c) 2012-2017, LGS Innovations Inc., All rights reserved.
  *
  * This file is part of SigPlot.
@@ -22,15 +22,62 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { BaseFileReader } from './basefilereader';
+
+import { BaseFileReader, type HeaderOnlyOptions } from './basefilereader';
 import {
-  endianness,
   ab2str,
+  endianness,
   getInt64,
   getUint64,
-  swapBytes,
   isArrayBuffer,
+  swapBytes,
 } from './util';
+
+export type MatTypedArray =
+  | Int8Array
+  | Uint8Array
+  | Int16Array
+  | Uint16Array
+  | Int32Array
+  | Uint32Array
+  | Float32Array
+  | Float64Array;
+
+type MatTypedArrayConstructor = {
+  new (length: number): MatTypedArray;
+  new (values: ArrayLike<number>): MatTypedArray;
+  new (buf: ArrayBuffer, byteOffset?: number, length?: number): MatTypedArray;
+  readonly BYTES_PER_ELEMENT: number;
+};
+
+interface DataTypeInfo {
+  name: string;
+  size: number | null;
+}
+
+/** A data element's type, byte count, data offset, and next element offset. */
+interface MatTag {
+  type: number;
+  nbytes: number;
+  data: number;
+  next: number;
+}
+
+type DataViewMethod =
+  | 'getInt8'
+  | 'getUint8'
+  | 'getInt16'
+  | 'getUint16'
+  | 'getInt32'
+  | 'getUint32'
+  | 'getFloat32'
+  | 'getFloat64';
+
+type MatDataViewParser =
+  | DataViewMethod
+  | ((dv: DataView, index: number, littleEndian: boolean) => number);
+
+export type MatHeaderOptions = HeaderOnlyOptions;
 
 /**
  * MAT-files are a binary format directly supported by SigPlot.  A Level 5
@@ -55,26 +102,15 @@ import {
  * supported; save with -v6 instead.
  */
 class MatHeader {
-  /**
-   * @memberOf matfile
-   * @private
-   */
-  static ARRAY_BUFFER_ENDIANNESS = endianness();
+  static ARRAY_BUFFER_ENDIANNESS: 'LE' | 'BE' = endianness();
 
-  /**
-   * @memberOf matfile
-   * @private
-   */
-  static versionNames = { 256: 'MAT-file' };
+  static versionNames: Record<number, string> = { 256: 'MAT-file' };
 
   /**
    * Typed array for each MAT data type. 64-bit integers have no ES5 typed
    * array, so they are read value by value with _MAT_TO_DATAVIEW.
-   *
-   * @memberOf matfile
-   * @private
    */
-  static _MAT_TO_TYPEDARRAY = {
+  static _MAT_TO_TYPEDARRAY: Record<string, MatTypedArrayConstructor> = {
     miINT8: Int8Array,
     miUINT8: Uint8Array,
     miINT16: Int16Array,
@@ -88,7 +124,7 @@ class MatHeader {
     miUTF32: Uint32Array,
   };
 
-  static _MAT_TO_DATAVIEW = {
+  static _MAT_TO_DATAVIEW: Record<string, MatDataViewParser> = {
     miINT8: 'getInt8',
     miUINT8: 'getUint8',
     miINT16: 'getInt16',
@@ -109,18 +145,15 @@ class MatHeader {
    * expand to. Sparse files can describe dense arrays far larger than the
    * file itself, so expansion past this limit throws instead of allocating.
    */
-  static MAX_DENSE_ELEMENTS = Math.pow(2, 26);
+  static MAX_DENSE_ELEMENTS: number = 2 ** 26;
 
   /**
    * Typed array for the values of each numeric MATLAB class. MATLAB may
    * store values in a smaller data type than their class (for example a
    * double array of small integers as miUINT8); they are converted back.
    * 64-bit classes use Float64Array, so values beyond 2^53 become Infinity.
-   *
-   * @memberOf matfile
-   * @private
    */
-  static _CLASS_TO_TYPEDARRAY = {
+  static _CLASS_TO_TYPEDARRAY: Record<string, MatTypedArrayConstructor> = {
     mxSPARSE_CLASS: Float64Array,
     mxDOUBLE_CLASS: Float64Array,
     mxSINGLE_CLASS: Float32Array,
@@ -134,80 +167,27 @@ class MatHeader {
     mxUINT64_CLASS: Float64Array,
   };
 
-  /**
-   * @memberOf matfile
-   * @private
-   */
-  static dataTypeNames = {
-    1: {
-      name: 'miINT8',
-      size: 1,
-    },
-    2: {
-      name: 'miUINT8',
-      size: 1,
-    },
-    3: {
-      name: 'miINT16',
-      size: 2,
-    },
-    4: {
-      name: 'miUINT16',
-      size: 2,
-    },
-    5: {
-      name: 'miINT32',
-      size: 4,
-    },
-    6: {
-      name: 'miUINT32',
-      size: 4,
-    },
-    7: {
-      name: 'miSINGLE',
-      size: 4,
-    },
+  static dataTypeNames: Record<number, DataTypeInfo> = {
+    1: { name: 'miINT8', size: 1 },
+    2: { name: 'miUINT8', size: 1 },
+    3: { name: 'miINT16', size: 2 },
+    4: { name: 'miUINT16', size: 2 },
+    5: { name: 'miINT32', size: 4 },
+    6: { name: 'miUINT32', size: 4 },
+    7: { name: 'miSINGLE', size: 4 },
     // 8 is reserved
-    9: {
-      name: 'miDOUBLE',
-      size: 8,
-    },
+    9: { name: 'miDOUBLE', size: 8 },
     // 10 and 11 are reserved
-    12: {
-      name: 'miINT64',
-      size: 8,
-    },
-    13: {
-      name: 'miUINT64',
-      size: 8,
-    },
-    14: {
-      name: 'miMATRIX',
-      size: null,
-    },
-    15: {
-      name: 'miCOMPRESSED',
-      size: null,
-    },
-    16: {
-      name: 'miUTF8',
-      size: 1,
-    },
-    17: {
-      name: 'miUTF16',
-      size: 2,
-    },
-    18: {
-      name: 'miUTF32',
-      size: 4,
-    },
+    12: { name: 'miINT64', size: 8 },
+    13: { name: 'miUINT64', size: 8 },
+    14: { name: 'miMATRIX', size: null },
+    15: { name: 'miCOMPRESSED', size: null },
+    16: { name: 'miUTF8', size: 1 },
+    17: { name: 'miUTF16', size: 2 },
+    18: { name: 'miUTF32', size: 4 },
   };
 
-  /**
-   * @memberOf matfile
-   * @private
-   */
-  static arrayClassNames = {
+  static arrayClassNames: Record<number, string> = {
     1: 'mxCELL_CLASS',
     2: 'mxSTRUCT_CLASS',
     3: 'mxOBJECT_CLASS',
@@ -225,74 +205,77 @@ class MatHeader {
     15: 'mxUINT64_CLASS',
   };
 
-  /**
-   * Descriptive text field
-   *
-   * @memberOf matfile
-   * @private
-   */
+  // Descriptive text field
   static headerTextBegin = 1;
   static headerTextEnd = 116;
-
-  /**
-   * Subsystem data offset field
-   *
-   * @memberOf matfile
-   * @private
-   */
+  // Subsystem data offset field
   static subsysOffsetBegin = 117;
   static subsysOffsetEnd = 124;
-
-  /**
-   * Version field
-   */
+  // Version field
   static versionOffsetBegin = 125;
   static versionOffsetEnd = 126;
-
-  // Two character endian indicator. If the value reads "MI" then native computer
-  // has written the file in Big Endian, so no byte translation must occur.
-  // If value reads "IM" then native computer has written the file in Little Endian
-  // so byte-wise translation must be used on all data elements larger than 1 byte.
+  // Two character endian indicator: "IM" for little-endian, "MI" for big
   static endianCharsBegin = 127;
   static endianCharsEnd = 128;
-
-  /**
-   * Outermost data type and number of bytes. For data plottable in SigPlot this will
-   * most likely be a 1D array. The associated MATLAB type will most likely be "miMATRIX".
-   */
+  // Outermost data type and number of bytes, usually an miMATRIX
   static firstDataTypeOffsetBegin = 129;
   static firstDataTypeOffsetEnd = 132;
-
   static numBytesOffsetBegin = 133;
   static numBytesOffsetEnd = 136;
 
+  buf: ArrayBuffer | null;
+  file: File | Blob | null;
+  file_name: string | null;
+  headerStr!: string;
+  datarep!: string;
+  headerList!: string[];
+  matfile!: string;
+  platform!: string;
+  createdOn!: string;
+  subsystemOffset!: string;
+  version!: number;
+  /** Undefined for unrecognized MAT-file versions. */
+  versionName: string | undefined;
+  dataType!: number;
+  dataTypeName!: string;
+  arraySize!: number;
+  /** Name of the MATLAB variable. */
+  arrayName!: string;
+  /** MATLAB class, e.g. 'mxDOUBLE_CLASS' or 'mxSPARSE_CLASS'. */
+  arrayClassName!: string;
+  /** Array dimensions, e.g. [rows, cols]. */
+  dims!: number[];
+  complex!: boolean;
+  global!: boolean;
+  logical!: boolean;
+  /** Number of values: the product of dims. Also set by readheader(). */
+  size!: number;
+  /**
+   * Real values in MATLAB's column-major order. Sparse arrays are expanded
+   * to dense; char arrays hold UTF-16 character codes. Undefined after
+   * readheader(), which doesn't load the data.
+   */
+  dview?: MatTypedArray;
+  /** Imaginary values, for complex arrays. */
+  dviewImag?: MatTypedArray;
+  _headerOnly: boolean;
+  _unsafeInt64Count?: number;
+
   /**
    * Create matfile header and attach data buffer
-   * @memberOf MatHeader
-   * @param {ArrayBuffer} buf - Data buffer
-   * @param {object} [options]
-   * @param {boolean} [options.header_only=false] - Whether buf holds only the
-   *       start of the file; if so, size, dims, and flags are set but dview
-   *       is not
    *
-   * @property {string} arrayName - name of the MATLAB variable
-   * @property {string} arrayClassName - MATLAB class, e.g. 'mxDOUBLE_CLASS'
-   * @property {number[]} dims - array dimensions, e.g. [rows, cols]
-   * @property {boolean} complex - whether the array has an imaginary part
-   * @property {boolean} global - whether the variable is global
-   * @property {boolean} logical - whether the array is logical
-   * @property {TypedArray} dview - real values in column-major order
-   * @property {TypedArray} [dviewImag] - imaginary values of complex arrays
-   * @property {number} size - number of values, the product of dims
+   * @param buf - Data buffer
+   * @param options.header_only - Whether buf holds only the start of the
+   *   file; if so, size, dims, and flags are set but dview is not
    * @throws {Error} for compressed (-v7) or HDF5 (-v7.3) MAT-files, for
    *   cell, struct, and object arrays, and for truncated or inconsistent
    *   data elements
    */
-  constructor(buf, options) {
+  constructor(buf: ArrayBuffer | null, options?: MatHeaderOptions) {
     this.file = null;
     this.file_name = null;
     this.buf = buf;
-    this._headerOnly = Boolean(options && options.header_only);
+    this._headerOnly = Boolean(options?.header_only);
     if (this.buf != null) {
       const dvhdr = new DataView(this.buf);
       this.headerStr = ab2str(
@@ -308,12 +291,10 @@ class MatHeader {
       );
       const littleEndian = this.datarep === 'IM';
 
-      this.headerList = this.headerStr.split(',').map(function (str) {
-        return str.trim();
-      });
-      this.matfile = this.headerList[0];
-      this.platform = this.headerList[1];
-      this.createdOn = this.headerList[2];
+      this.headerList = this.headerStr.split(',').map((str) => str.trim());
+      this.matfile = this.headerList[0]!;
+      this.platform = this.headerList[1]!;
+      this.createdOn = this.headerList[2]!;
       this.subsystemOffset = ab2str(
         this.buf.slice(
           MatHeader.subsysOffsetBegin - 1,
@@ -371,12 +352,14 @@ class MatHeader {
    * Throws if the tag or its data runs past `end`, the end of the
    * enclosing element.
    *
-   * @memberOf MatHeader
    * @private
-   * @returns {{type: number, nbytes: number, data: number, next: number}}
-   *   the data type, byte count, data offset, and offset of the next element
    */
-  static _readTag(dv, offset, littleEndian, end) {
+  static _readTag(
+    dv: DataView,
+    offset: number,
+    littleEndian: boolean,
+    end: number,
+  ): MatTag {
     if (offset + 8 > end) {
       throw new Error(
         `Truncated MAT-file: data element tag at byte ${offset} runs past byte ${end}`,
@@ -411,11 +394,8 @@ class MatHeader {
     };
   }
 
-  /**
-   * @memberOf MatHeader
-   * @private
-   */
-  static _dataType(type) {
+  /** @private */
+  static _dataType(type: number): DataTypeInfo {
     const dataType = MatHeader.dataTypeNames[type];
     if (dataType === undefined) {
       throw new Error(`Unknown MAT data type ${type}`);
@@ -427,10 +407,14 @@ class MatHeader {
    * Parses the subelements of the miMATRIX element whose data runs from
    * `offset` to `end`: array flags, dimensions, name, then the values.
    *
-   * @memberOf MatHeader
    * @private
    */
-  _readMatrix(dv, offset, littleEndian, end) {
+  _readMatrix(
+    dv: DataView,
+    offset: number,
+    littleEndian: boolean,
+    end: number,
+  ): void {
     let tag = MatHeader._readTag(dv, offset, littleEndian, end);
     if (MatHeader._dataType(tag.type).name !== 'miUINT32' || tag.nbytes !== 8) {
       throw new Error(
@@ -438,10 +422,11 @@ class MatHeader {
       );
     }
     const flags = dv.getUint32(tag.data, littleEndian);
-    this.arrayClassName = MatHeader.arrayClassNames[flags & 0xff];
-    if (this.arrayClassName === undefined) {
+    const arrayClassName = MatHeader.arrayClassNames[flags & 0xff];
+    if (arrayClassName === undefined) {
       throw new Error(`Unknown MAT array class ${flags & 0xff}`);
     }
+    this.arrayClassName = arrayClassName;
     this.complex = (flags & 0x0800) !== 0;
     this.global = (flags & 0x0400) !== 0;
     this.logical = (flags & 0x0200) !== 0;
@@ -462,7 +447,9 @@ class MatHeader {
     if (nameType !== 'miINT8' && nameType !== 'miUTF8') {
       throw new Error(`Invalid MAT-file: array name has type ${nameType}`);
     }
-    this.arrayName = ab2str(this.buf.slice(tag.data, tag.data + tag.nbytes));
+    this.arrayName = ab2str(
+      (this.buf as ArrayBuffer).slice(tag.data, tag.data + tag.nbytes),
+    );
 
     const Values = MatHeader._CLASS_TO_TYPEDARRAY[this.arrayClassName];
     if (Values === undefined && this.arrayClassName !== 'mxCHAR_CLASS') {
@@ -477,12 +464,14 @@ class MatHeader {
       this._readSparse(dv, tag.next, littleEndian, end);
     } else {
       tag = MatHeader._readTag(dv, tag.next, littleEndian, end);
-      this.dview = this._readArrayValues(dv, tag, littleEndian, Values);
-      this._checkCount(this.dview, this.size, 'real');
+      const dview = this._readArrayValues(dv, tag, littleEndian, Values);
+      this.dview = dview;
+      this._checkCount(dview, this.size, 'real');
       if (this.complex) {
         tag = MatHeader._readTag(dv, tag.next, littleEndian, end);
-        this.dviewImag = this._readArrayValues(dv, tag, littleEndian, Values);
-        this._checkCount(this.dviewImag, this.size, 'imaginary');
+        const imag = this._readArrayValues(dv, tag, littleEndian, Values);
+        this.dviewImag = imag;
+        this._checkCount(imag, this.size, 'imaginary');
       }
     }
     if (this._unsafeInt64Count) {
@@ -494,12 +483,16 @@ class MatHeader {
 
   /**
    * Reads the values of a non-sparse array, decoding UTF-8 char arrays to
-   * the character codes that the dimensions count.
+   * UTF-16 code units like MATLAB's char.
    *
-   * @memberOf MatHeader
    * @private
    */
-  _readArrayValues(dv, tag, littleEndian, Values) {
+  _readArrayValues(
+    dv: DataView,
+    tag: MatTag,
+    littleEndian: boolean,
+    Values: MatTypedArrayConstructor | undefined,
+  ): MatTypedArray {
     if (
       this.arrayClassName === 'mxCHAR_CLASS' &&
       MatHeader._dataType(tag.type).name === 'miUTF8'
@@ -515,10 +508,9 @@ class MatHeader {
   /**
    * Throws unless `values` holds exactly `expected` values.
    *
-   * @memberOf MatHeader
    * @private
    */
-  _checkCount(values, expected, part) {
+  _checkCount(values: MatTypedArray, expected: number, part: string): void {
     if (values.length !== expected) {
       throw new Error(
         `Invalid MAT-file: ${this.arrayName} has ${values.length} ${part} values but its dimensions [${this.dims}] need ${expected}`,
@@ -532,13 +524,14 @@ class MatHeader {
    * writes dimensions in code points. The two differ only for characters
    * past U+FFFF, such as emoji.
    *
-   * @memberOf MatHeader
    * @private
-   * @param {Uint8Array} bytes
-   * @param {number} size - number of characters in the array's dimensions
-   * @returns {Uint16Array|Uint32Array}
+   * @param bytes - the UTF-8 data
+   * @param size - number of characters in the array's dimensions
    */
-  static _decodeUtf8(bytes, size) {
+  static _decodeUtf8(
+    bytes: Uint8Array,
+    size: number,
+  ): Uint16Array | Uint32Array {
     const points = new Uint32Array(bytes.length);
     let n = 0;
     let surrogates = 0;
@@ -546,10 +539,10 @@ class MatHeader {
     const invalid = () =>
       new Error(`Invalid MAT-file: bad UTF-8 in char data at byte ${i}`);
     while (i < bytes.length) {
-      const b0 = bytes[i];
-      let need;
-      let cp;
-      let min;
+      const b0 = bytes[i]!;
+      let need: number;
+      let cp: number;
+      let min: number;
       if (b0 < 0x80) {
         points[n++] = b0;
         i++;
@@ -573,7 +566,7 @@ class MatHeader {
         throw invalid();
       }
       for (let k = 1; k <= need; k++) {
-        const b = bytes[i + k];
+        const b = bytes[i + k]!;
         if ((b & 0xc0) !== 0x80) {
           throw invalid();
         }
@@ -593,7 +586,7 @@ class MatHeader {
     }
     const units = new Uint16Array(n + surrogates);
     for (let j = 0, k = 0; j < n; j++) {
-      const cp = points[j];
+      const cp = points[j]!;
       if (cp >= 0x10000) {
         units[k++] = 0xd800 | ((cp - 0x10000) >> 10);
         units[k++] = 0xdc00 | ((cp - 0x10000) & 0x3ff);
@@ -608,18 +601,24 @@ class MatHeader {
    * Reads a sparse array (row indices, column offsets, then values) and
    * expands it into dense column-major arrays.
    *
-   * @memberOf MatHeader
    * @private
    */
-  _readSparse(dv, offset, littleEndian, end) {
+  _readSparse(
+    dv: DataView,
+    offset: number,
+    littleEndian: boolean,
+    end: number,
+  ): void {
     if (this.dims.length !== 2) {
       throw new Error(
         `Invalid MAT-file: sparse arrays must be 2-D, not [${this.dims}]`,
       );
     }
-    const rows = this.dims[0];
-    const cols = this.dims[1];
-    const Values = this.logical ? Uint8Array : Float64Array;
+    const rows = this.dims[0]!;
+    const cols = this.dims[1]!;
+    const Values: MatTypedArrayConstructor = this.logical
+      ? Uint8Array
+      : Float64Array;
     const denseCount = rows * cols * (this.complex ? 2 : 1);
     if (denseCount > MatHeader.MAX_DENSE_ELEMENTS) {
       throw new Error(
@@ -631,12 +630,12 @@ class MatHeader {
     const ir = this._readValues(dv, tag, littleEndian, Int32Array);
     tag = MatHeader._readTag(dv, tag.next, littleEndian, end);
     const jc = this._readValues(dv, tag, littleEndian, Int32Array);
-    const nnz = jc[cols];
+    const nnz = jc[cols]!;
     const valid =
       jc.length === cols + 1 &&
       jc[0] === 0 &&
       nnz <= ir.length &&
-      jc.every((v, i) => i === 0 || v >= jc[i - 1]) &&
+      jc.every((v, i) => i === 0 || v >= jc[i - 1]!) &&
       ir.subarray(0, nnz).every((row) => row >= 0 && row < rows);
     if (!valid) {
       throw new Error(
@@ -644,17 +643,17 @@ class MatHeader {
       );
     }
     // Column `col` holds values jc[col] .. jc[col + 1] - 1, at rows ir[k]
-    const densify = (values) => {
+    const densify = (values: MatTypedArray): MatTypedArray => {
       const dense = new Values(rows * cols);
       for (let col = 0; col < cols; col++) {
-        for (let k = jc[col]; k < jc[col + 1]; k++) {
-          dense[ir[k] + col * rows] = values[k];
+        for (let k = jc[col]!; k < jc[col + 1]!; k++) {
+          dense[ir[k]! + col * rows] = values[k]!;
         }
       }
       return dense;
     };
 
-    const readNonzeros = (part) => {
+    const readNonzeros = (part: string): MatTypedArray => {
       tag = MatHeader._readTag(dv, tag.next, littleEndian, end);
       const values = this._readValues(dv, tag, littleEndian, Values);
       if (values.length < nnz) {
@@ -674,10 +673,14 @@ class MatHeader {
    * Reads the values of a numeric data element, converting them to
    * `Values` when given and MATLAB stored them in a different type.
    *
-   * @memberOf MatHeader
    * @private
    */
-  _readValues(dv, tag, littleEndian, Values) {
+  _readValues(
+    dv: DataView,
+    tag: MatTag,
+    littleEndian: boolean,
+    Values?: MatTypedArrayConstructor,
+  ): MatTypedArray {
     const dataType = MatHeader._dataType(tag.type);
     if (dataType.size === null) {
       throw new Error(`Expected numeric data, found ${dataType.name}`);
@@ -700,7 +703,7 @@ class MatHeader {
           tag.data + i * dataType.size,
           littleEndian,
         );
-        if (!isFinite(values[i])) {
+        if (!Number.isFinite(values[i])) {
           unsafe++;
         }
       }
@@ -708,7 +711,7 @@ class MatHeader {
       return values;
     }
     const values = this.createArray(
-      dv.buffer,
+      dv.buffer as ArrayBuffer,
       tag.data,
       count,
       dataType.name,
@@ -723,19 +726,23 @@ class MatHeader {
   }
 
   /**
-   * Get a JS array from MATLAB array
+   * Get a typed array of MATLAB values from a buffer.
    *
-   * @memberOf MatHeader
-   * @private
-   * @param {ArrayBuffer | Array} buf - an Array is copied by value and
-   *   ignores offset, length, and littleEndian, as typed arrays do
-   * @param {number} offset - byte offset of the first value
-   * @param {number} length - number of values; defaults to the rest of buf
-   * @param {string} type - MAT data type name, e.g. 'miDOUBLE'
-   * @param {boolean} [littleEndian] - byte order of the data; defaults to the host's
+   * @param buf - the data. An array is copied by value and ignores offset,
+   *   length, and littleEndian, as typed arrays do.
+   * @param offset - byte offset of the first value
+   * @param length - number of values; defaults to the rest of buf
+   * @param type - MAT data type name, e.g. 'miDOUBLE'
+   * @param littleEndian - byte order of the data; defaults to the host's
    */
-  createArray(buf, offset, length, type, littleEndian) {
-    const TypedArray = MatHeader._MAT_TO_TYPEDARRAY[type];
+  createArray(
+    buf: ArrayBuffer | ArrayLike<number>,
+    offset?: number,
+    length?: number,
+    type?: string,
+    littleEndian?: boolean,
+  ): MatTypedArray {
+    const TypedArray = MatHeader._MAT_TO_TYPEDARRAY[type as string];
     if (TypedArray === undefined) {
       throw new Error(`unknown type ${type}`);
     }
@@ -767,16 +774,12 @@ class MatHeader {
     return new TypedArray(buf, offset, length);
   }
 
-  /**
-   *
-   * @memberOf MatHeader
-   * @param dv
-   * @param typeName
-   * @param offset
-   * @param littleEndian
-   * @returns {*}
-   */
-  getDataWithType(dv, typeName, offset, littleEndian) {
+  getDataWithType(
+    dv: DataView,
+    typeName: string,
+    offset: number,
+    littleEndian: boolean,
+  ): number {
     const typeFunc = MatHeader._MAT_TO_DATAVIEW[typeName];
     if (typeFunc === undefined) {
       throw new Error(`Type name ${typeName} is not supported`);
@@ -789,14 +792,13 @@ class MatHeader {
 
   /**
    * Reads the numeric data element at the 1-based `currIndex` into dview.
-   *
-   * @memberOf MatHeader
-   * @param   buf
-   * @param   dvhdr
-   * @param   currIndex
-   * @param   littleEndian
    */
-  setData(buf, dvhdr, currIndex, littleEndian) {
+  setData(
+    buf: ArrayBuffer,
+    dvhdr: DataView,
+    currIndex: number,
+    littleEndian: boolean,
+  ): void {
     const tag = MatHeader._readTag(
       dvhdr,
       currIndex - 1,
@@ -808,10 +810,16 @@ class MatHeader {
   }
 }
 
-class MatFileReader extends BaseFileReader {
-  constructor(options) {
+/** MatHeader takes no reader options; any options given are ignored. */
+export type MatFileReaderOptions = object;
+
+/**
+ * Reads MAT-files from local files or URLs into MatHeaders.
+ */
+class MatFileReader extends BaseFileReader<MatHeader, MatFileReaderOptions> {
+  constructor(options?: MatFileReaderOptions) {
     super(MatHeader, options);
   }
 }
 
-export { MatHeader, MatFileReader };
+export { MatFileReader, MatHeader };

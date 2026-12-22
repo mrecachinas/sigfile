@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
-import { readArrayBuffer, readFile } from './helpers';
+
+import type { OnLoadCallback } from '../src/basefilereader';
 import { BlueFileReader, BlueHeader } from '../src/bluefile';
-import { MatFileReader } from '../src/matfile';
+import { MatFileReader, type MatHeader } from '../src/matfile';
+import { onloadArgs, readArrayBuffer, readFile } from './helpers';
 
 describe('BaseFileReader._read via BlueFileReader', () => {
   it('should read a full File', async () => {
     const file = await readFile('sin.tmp');
 
     const bfr = new BlueFileReader();
-    const hdr = await new Promise((resolve) => {
-      bfr.read(file, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read(file, onload);
     });
 
     expect(hdr).to.not.be.null;
@@ -26,8 +28,8 @@ describe('BaseFileReader._read via BlueFileReader', () => {
     const file = await readFile('sin.tmp');
 
     const bfr = new BlueFileReader();
-    const hdr = await new Promise((resolve) => {
-      bfr.readheader(file, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.readheader(file, onload);
     });
 
     expect(hdr).to.not.be.null;
@@ -38,35 +40,34 @@ describe('BaseFileReader._read via BlueFileReader', () => {
     expect(hdr.dview).to.be.undefined;
   });
 
-  const readWith = (reader, method, file) =>
-    new Promise((resolve) => {
-      reader[method](file, (...args) => resolve(args));
-    });
+  type Read<T> = (file: File, onload: OnLoadCallback<T>) => void;
+  const readWith = <T>(
+    reader: { read: Read<T>; readheader: Read<T> },
+    method: 'read' | 'readheader',
+    file: File,
+  ) => onloadArgs<T>((onload) => reader[method](file, onload));
 
-  it.each(['penny.prm', 'keyword_test_file.tmp', 'lots_of_keywords.tmp'])(
-    'should read only the header and extended header from %s',
-    async (name) => {
-      const file = await readFile(name);
-      const [full] = await readWith(new BlueFileReader(), 'read', file);
-      const [hdr, err] = await readWith(
-        new BlueFileReader(),
-        'readheader',
-        file,
-      );
+  it.each([
+    'penny.prm',
+    'keyword_test_file.tmp',
+    'lots_of_keywords.tmp',
+  ])('should read only the header and extended header from %s', async (name) => {
+    const file = await readFile(name);
+    const [full] = await readWith(new BlueFileReader(), 'read', file);
+    const [hdr, err] = await readWith(new BlueFileReader(), 'readheader', file);
 
-      expect(err).to.be.undefined;
-      expect(hdr.dview).to.be.undefined;
-      expect(hdr.size).to.equal(full.size);
-      expect(hdr.ext_header).to.not.be.undefined;
-      expect(hdr.ext_header).to.deep.equal(full.ext_header);
-      expect(hdr.pendingExtHeaderRange()).to.be.null;
-      expect(hdr.options).to.deep.equal(full.options);
-    },
-  );
+    expect(err).to.be.undefined;
+    expect(hdr.dview).to.be.undefined;
+    expect(hdr.size).to.equal(full.size);
+    expect(hdr.ext_header).to.not.be.undefined;
+    expect(hdr.ext_header).to.deep.equal(full.ext_header);
+    expect(hdr.pendingExtHeaderRange()).to.be.null;
+    expect(hdr.options).to.deep.equal(full.options);
+  });
 
   it('should not read the data when the extended header follows it', async () => {
     const file = await readFile('penny.prm');
-    const sliced = [];
+    const sliced: Array<[number?, number?]> = [];
     const slice = file.slice.bind(file);
     file.slice = (start, end) => {
       sliced.push([start, end]);
@@ -88,8 +89,8 @@ describe('BaseFileReader._read via BlueFileReader', () => {
 
     expect(err).to.be.undefined;
     expect(hdr.dview).to.be.undefined;
-    expect(hdr.size).to.equal(full.dview.length);
-    expect(full.size).to.equal(full.dview.length);
+    expect(hdr.size).to.equal(full.dview!.length);
+    expect(full.size).to.equal(full.dview!.length);
   });
 
   it('should pass an error to onload for a truncated Bluefile', async () => {
@@ -126,8 +127,8 @@ describe('BaseFileReader._read via BlueFileReader', () => {
 
   it('should pass parse errors to onload', async () => {
     const blob = new Blob([new Uint8Array(10)]);
-    const [hdr, err] = await new Promise((resolve) => {
-      new BlueFileReader().read(blob, (...args) => resolve(args));
+    const [hdr, err] = await onloadArgs<BlueHeader>((onload) => {
+      new BlueFileReader().read(blob, onload);
     });
     expect(hdr).to.be.null;
     expect(err).to.be.instanceOf(RangeError);
@@ -138,15 +139,17 @@ describe('BaseFileReader._read via BlueFileReader', () => {
     vi.stubGlobal(
       'FileReader',
       class {
+        error?: DOMException;
+        onerror?: () => void;
         readAsArrayBuffer() {
           this.error = readError;
-          setTimeout(() => this.onerror());
+          setTimeout(() => this.onerror!());
         }
       },
     );
     try {
-      const [hdr, err] = await new Promise((resolve) => {
-        new BlueFileReader().read(new Blob([]), (...args) => resolve(args));
+      const [hdr, err] = await onloadArgs<BlueHeader>((onload) => {
+        new BlueFileReader().read(new Blob([]), onload);
       });
       expect(hdr).to.be.null;
       expect(err).to.equal(readError);
@@ -159,25 +162,29 @@ describe('BaseFileReader._read via BlueFileReader', () => {
     // jsdom drops errors thrown from FileReader handlers instead of reporting
     // them like browsers do, so drive a stub reader's onload directly.
     const buf = await readArrayBuffer('sin.tmp');
-    let reader;
+    interface StubReader {
+      result?: ArrayBuffer;
+      onload?: () => void;
+    }
+    let reader: StubReader = {};
     vi.stubGlobal(
       'FileReader',
       class {
         constructor() {
-          reader = this;
+          reader = this as StubReader;
         }
         readAsArrayBuffer() {}
       },
     );
     try {
-      const onload = vi.fn(() => {
+      const onload = vi.fn((_hdr: BlueHeader | null) => {
         throw new Error('boom');
       });
       new BlueFileReader().read(new Blob([]), onload);
       reader.result = buf;
-      expect(() => reader.onload()).toThrow('boom');
+      expect(() => reader.onload!()).toThrow('boom');
       expect(onload).toHaveBeenCalledTimes(1);
-      expect(onload.mock.calls[0][0]).to.not.be.null;
+      expect(onload.mock.calls[0]![0]).to.not.be.null;
     } finally {
       vi.unstubAllGlobals();
     }
@@ -187,8 +194,8 @@ describe('BaseFileReader._read via BlueFileReader', () => {
     const file = await readFile('penny.prm');
 
     const bfr = new BlueFileReader();
-    const hdr = await new Promise((resolve) => {
-      bfr.read(file, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read(file, onload);
     });
 
     expect(hdr).to.not.be.null;
@@ -198,7 +205,7 @@ describe('BaseFileReader._read via BlueFileReader', () => {
   });
 
   it('should store constructor options', () => {
-    const opts = { ext_header_type: 'json' };
+    const opts = { ext_header_type: 'json' } as const;
     const bfr = new BlueFileReader(opts);
     expect(bfr.options).to.eql(opts);
     expect(bfr.header_class).to.equal(BlueHeader);
@@ -208,14 +215,14 @@ describe('BaseFileReader._read via BlueFileReader', () => {
     const file = await readFile('sin.mat');
 
     const mfr = new MatFileReader();
-    const hdr = await new Promise((resolve) => {
-      mfr.read(file, resolve);
+    const [hdr] = await onloadArgs<MatHeader>((onload) => {
+      mfr.read(file, onload);
     });
 
     expect(hdr).to.not.be.null;
     expect(hdr.file_name).to.equal('sin.mat');
     expect(hdr.versionName).to.equal('MAT-file');
     expect(hdr.dview).to.not.be.undefined;
-    expect(hdr.dview.length).to.be.greaterThan(0);
+    expect(hdr.dview!.length).to.be.greaterThan(0);
   });
 });

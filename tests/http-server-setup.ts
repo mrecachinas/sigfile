@@ -1,15 +1,16 @@
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Serves repository files for the HTTP reader tests on 127.0.0.1:3000.
-module.exports = async function () {
+export default async function () {
   const server = http.createServer((req, res) => {
-    let filePath;
+    let filePath: string;
     try {
-      const { pathname } = new URL(req.url, 'http://127.0.0.1');
+      const { pathname } = new URL(req.url ?? '/', 'http://127.0.0.1');
       filePath = path.resolve(ROOT, `.${decodeURIComponent(pathname)}`);
     } catch {
       res.writeHead(400);
@@ -30,13 +31,13 @@ module.exports = async function () {
     stream.pipe(res);
   });
 
-  await new Promise((resolve) => {
+  await new Promise<void>((resolve) => {
     server.listen(3000, '127.0.0.1', resolve);
   });
 
-  return async function () {
-    await new Promise((resolve) => {
-      server.close(resolve);
+  return async () => {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
     });
   };
-};
+}

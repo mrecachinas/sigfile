@@ -56,8 +56,9 @@ describe('BitArray class', () => {
   it('should set ordinary properties at non-index keys', () => {
     const buf = new Uint8Array([255, 255]);
     const arr = new BitArray(buf.buffer);
-    arr['d'] = 0;
-    expect(arr['d']).to.eql(0);
+    const props = arr as unknown as Record<string, unknown>;
+    props.d = 0;
+    expect(props.d).to.eql(0);
     expect(arr.getBit(0)).to.eql(1);
   });
   it('should set a bit value to 0 at a specific bit index using []', () => {
@@ -164,11 +165,12 @@ describe('BitArray class', () => {
   });
   it('should treat noncanonical index strings as ordinary properties', () => {
     const arr = new BitArray(2);
-    arr['01'] = 'label';
-    arr['-1'] = 'other label';
+    const props = arr as unknown as Record<string, unknown>;
+    props['01'] = 'label';
+    props['-1'] = 'other label';
     expect(arr[1]).to.eql(0);
-    expect(arr['01']).to.eql('label');
-    expect(arr['-1']).to.eql('other label');
+    expect(props['01']).to.eql('label');
+    expect(props['-1']).to.eql('other label');
     expect(arr.subarray(null, 0)).to.eql([]);
   });
   it('should reject negative and fractional bit counts', () => {
@@ -188,7 +190,7 @@ describe('BitArray class', () => {
     expect(bytes[0]).to.eql(0x80);
   });
   it('should address bits past 2^31', () => {
-    const idx = Math.pow(2, 31) + 3;
+    const idx = 2 ** 31 + 3;
     const arr = new BitArray(idx + 1);
     arr[idx] = 1;
     expect(arr[idx]).to.eql(1);

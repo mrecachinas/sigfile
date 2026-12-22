@@ -1,12 +1,12 @@
 import {
-  update,
+  ab2str,
   getInt64,
   getUint64,
-  swapBytes,
-  ab2str,
-  str2ab,
-  pow2,
   parseURL,
+  pow2,
+  str2ab,
+  swapBytes,
+  update,
 } from '../src/util';
 
 describe('update', () => {
@@ -131,7 +131,7 @@ describe('64-bit integers', () => {
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
-  const view = (value, littleEndian) => {
+  const view = (value: number, littleEndian: boolean) => {
     const dv = new DataView(new ArrayBuffer(8));
     dv.setBigInt64(0, BigInt(value), littleEndian);
     return dv;

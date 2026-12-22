@@ -1,6 +1,6 @@
 /**
  * @license
- * File: sigfile.js
+ * File: sigfile.ts
  * Copyright (c) 2012-2017, LGS Innovations Inc., All rights reserved.
  *
  * This file is part of SigFile.
@@ -22,8 +22,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+
 import * as bluefile from './bluefile';
 import * as matfile from './matfile';
-import { version } from '../package.json';
+
+// Replaced with the package version at build time (see rollup.config.mjs).
+declare const __SIGFILE_VERSION__: string;
+const version: string = __SIGFILE_VERSION__;
 
 export { bluefile, matfile, version };

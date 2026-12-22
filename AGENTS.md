@@ -2,7 +2,8 @@
 
 Guidance for coding agents and contributors working on sigfile.
 
-sigfile parses X-Midas Bluefiles and MATLAB Level 5 MAT-files in JavaScript.
+sigfile parses X-Midas Bluefiles and MATLAB Level 5 MAT-files. It is written in
+TypeScript and published as ES5 JavaScript with generated declarations.
 Its main consumer is [SigPlot](https://github.com/spectriclabs/sigplot), which
 bundles `dist/` as published. Most of the constraints below exist to keep
 SigPlot working.
@@ -16,36 +17,46 @@ published package has no Node.js requirement of its own.
 |---|---|
 | Install | `npm ci` |
 | Test | `npm test` |
-| Test one file or test | `npx vitest run tests/util.test.js -t "<test name>"` |
+| Test one file or test | `npx vitest run tests/util.test.ts -t "<test name>"` |
 | Coverage | `npm run test:coverage` (lcov in `coverage/`) |
 | Format and lint, fixing files | `npm run lint` |
 | Format and lint, check only | `npm run lint:check` |
-| Check type declarations | `npm run typecheck` |
+| Type-check `src/` and the tests | `npm run typecheck` |
 | Build `dist/` | `npm run build:prod` (minified) or `npm run build:dev` |
 | Check `dist/` syntax | `npm run check:dist` (after a build) |
+| Test the packed tarball | `npm run test:package` |
+| Benchmarks | `npm run bench` |
 | API docs | `npm run generate-docs` (output in `doc/`) |
 
 CI (`.github/workflows/nodejs.yml`) runs this on Node.js 22 and 24. Run it
 before finishing a change:
 
 ```sh
-npm run lint:check && npm run typecheck && npm run build:prod && npm run check:dist && npm run test:coverage
+npm run lint:check && npm run typecheck && npm run build:prod && npm run check:dist && npm run test:coverage && npm run test:package && npm run generate-docs
 ```
 
 ## Layout
 
-- `src/`: the library. `index.js` exports `bluefile`, `matfile`, and
-  `version`. `basefilereader.js` holds the readers shared by both formats:
-  `read`, `readheader`, and `read_http`.
-- `types/`: hand-written TypeScript declarations. The `*.d.ts` files serve
-  CommonJS; each `*.d.mts` re-exports its `.d.ts` for ESM.
-- `tests/`: Vitest suites, `helpers.js`, the test HTTP server
-  (`http-server-setup.js`), type tests (`types.mts`), and fixtures (`dat/`,
-  including the MAT fixture generator `dat/make_mat_fixtures.py`).
-- `rollup.config.mjs` builds `dist/`. `eslint.dist.config.mjs` is the
+- `src/`: the TypeScript library. `index.ts` exports `bluefile`, `matfile`,
+  and `version`. `basefilereader.ts` holds the readers shared by both formats:
+  `read`, `readheader`, and `read_http`. `lazyblue.ts`,
+  `chunked-dataview.ts`, and `abort.ts` implement lazy Bluefile reads.
+- `types/`: declarations generated from `src/` by `npm run build:types`
+  (`tsc -p tsconfig.build.json`, then `scripts/write-type-entries.mjs`, which
+  adds the `*.d.mts` ESM entry points and `sigfile.d.ts`).
+- `tests/`: Vitest suites, `helpers.ts`, the test HTTP server
+  (`http-server-setup.ts`), and fixtures (`dat/`, including the MAT fixture
+  generator `dat/make_mat_fixtures.py`).
+- `rollup.config.mjs` builds `dist/`: shared-chunk ESM (`*.mjs`) and CommonJS
+  (`*.cjs`) builds, plus standalone UMD bundles (`sigfile.js`, `bluefile.js`,
+  `matfile.js`). The version comes from `package.json` at build time through
+  the `__SIGFILE_VERSION__` define. `scripts/check-dist.mjs` is the
   `check:dist` syntax check.
-- `dist/`, `doc/`, and `coverage/` are generated and gitignored. Don't commit
-  them.
+- `scripts/test-package.mjs` packs the tarball and checks it from external
+  CommonJS, ESM, UMD, and TypeScript consumers (several `moduleResolution`
+  modes), then runs `@arethetypeswrong/cli`.
+- `dist/`, `types/`, `doc/`, and `coverage/` are generated and gitignored.
+  Don't commit them.
 
 ## How SigPlot uses sigfile
 
@@ -104,15 +115,16 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
 - Keep the single-argument `BlueHeader.setData(data)` path working for every
   input type listed above. When `data` is an `ArrayBuffer` in the host's byte
   order, `dview` must be a view of it, not a copy.
-- sigfile has no runtime dependencies. The Rollup config has no node-resolve
-  plugin, so a new dependency would be left as an external import rather than
-  bundled.
-- When the public API changes, update `types/*.d.ts` and `tests/types.mts`.
+- sigfile has no runtime dependencies. Keep it that way: the Rollup
+  node-resolve plugin would bundle a new dependency into every build.
+- The declarations are generated from `src/`, so keep the source types
+  accurate. When the public API changes, update the consumer type test in
+  `scripts/test-package.mjs`.
   Record behavior changes in the "Upgrading from 0.1.x" section of
   `README.md`.
 - After changing `exports`, `main`, `types`, or `typesVersions` in
   `package.json`, check the packed tarball:
-  `npm pack && npx @arethetypeswrong/cli sigfile-*.tgz`.
+  `npm run test:package`.
 
 ## File formats
 
@@ -124,7 +136,7 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
 - `setData` views data in the host's byte order in place, and copies data in
   the other order through `util.swapBytes`. Keep the host-order path
   copy-free: SigPlot's streaming mode depends on it, and
-  `tests/blueheader.nodetest.js` checks both paths.
+  `tests/blueheader.nodetest.ts` checks both paths.
 - Packed-bit (`SP`) data is a `BitArray` covering only the data section:
   `new BitArray(buf, byteOffset, length)`, with `length` in bits. `length`
   is the logical bit count, so padding in the last byte isn't data. Inside
@@ -158,7 +170,7 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
   files throw an error by design. Supporting `-v7` would mean bundling a zlib
   implementation, since the browser's `DecompressionStream` is asynchronous
   and `new MatHeader(buf)` is not; we decided against adding that dependency.
-- 64-bit integers are read by `getInt64` and `getUint64` in `util.js` as two
+- 64-bit integers are read by `getInt64` and `getUint64` in `util.ts` as two
   32-bit halves, without `BigInt`. Values beyond 2^53 become `Infinity` or
   `-Infinity`. `toSafeNumber` doesn't warn; callers count the infinite
   values and warn once per array or extended header, since warning per value
@@ -171,13 +183,13 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
   (`expect(fn).toHaveBeenCalledTimes(1)`).
 - Tests run in Node.js by default. Suites that need browser APIs
   (`XMLHttpRequest`, `FileReader`, `File`) start with
-  `// @vitest-environment jsdom` and are named `*.browsertest.js`. The
-  `*.nodetest.js` and `*.test.js` suites run in Node.js.
+  `// @vitest-environment jsdom` and are named `*.browsertest.ts`. The
+  `*.nodetest.ts` and `*.test.ts` suites run in Node.js.
 - A global setup serves the repository root at `http://127.0.0.1:3000` for
   the HTTP reader tests, and jsdom pages use that origin. Only one test run can
   hold the port, so concurrent runs, such as from two worktrees, fail with
   `EADDRINUSE`.
-- `tests/helpers.js` loads fixtures: `readArrayBuffer(name)` returns an
+- `tests/helpers.ts` loads fixtures: `readArrayBuffer(name)` returns an
   `ArrayBuffer`, and `readFile(name)` returns a `File`, as a file input would.
 - MAT fixtures come from `python3 tests/dat/make_mat_fixtures.py`, run from
   the repository root (needs numpy and scipy). Rerunning it rewrites every
@@ -185,7 +197,7 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
   header, so commit only the fixtures you meant to change. `sin.mat` came from
   MATLAB and isn't generated.
 - Big-endian fixtures aren't committed. `bluefileToBigEndian` and
-  `matToBigEndian` in `tests/helpers.js` convert the little-endian fixtures at
+  `matToBigEndian` in `tests/helpers.ts` convert the little-endian fixtures at
   test time. The parser tests trust these converters, so if you change them,
   check their output independently: `scipy.io.loadmat` must read a converted
   MAT-file identically to the original, and a converted bluefile must match
@@ -193,9 +205,10 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
 - jsdom drops errors thrown from `FileReader` event handlers, unlike browsers.
   To test that such an error propagates, stub `FileReader` with
   `vi.stubGlobal` and call its `onload` yourself (see
-  `tests/basefilereader.browsertest.js`).
-- `tests/types.mts` is compiled by `npm run typecheck`, never run. It imports
-  `sigfile` by package name, so it also checks the `exports` map.
+  `tests/basefilereader.browsertest.ts`).
+- `npm run typecheck` covers `src/` and the tests. Public types are also
+  checked by `npm run test:package`, which compiles a consumer file against
+  the packed tarball.
 - Tests import from `src/`, so they don't exercise the Babel output. After
   build changes, also run the suites against `dist/`: use a temporary Vitest
   config that aliases `../src/index`, `../src/bluefile`, and `../src/matfile`
@@ -203,13 +216,12 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
 
 ## Style
 
-- Prettier formats `.js`, `.mjs`, `.css`, and `.json` files. `.js` files use
-  single quotes; the `.mjs` config files keep Prettier's default double
-  quotes.
-- ESLint uses its recommended rules. Prefix intentionally unused variables and
-  arguments with `_`.
-- The API docs are generated from the JSDoc comments in `src/`. Keep them
-  current.
+- Biome formats and lints the repository (`biome.json`). Prefix
+  intentionally unused variables and arguments with `_`.
+- TypeDoc generates the API docs from the TSDoc comments in `src/`
+  (`typedoc.json`). Keep them current; a documentation warning fails CI.
+- TypeScript stays on 5.x: TypeDoc needs its JavaScript API, and
+  `test:package` checks `moduleResolution: node10`, which newer versions drop.
 - Throw `Error` objects, not strings.
 
 ## Releasing

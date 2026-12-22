@@ -3,6 +3,37 @@ import { raceAbort } from './abort';
 const MAX_CACHED_CHUNKS = 16;
 
 /**
+ * Fetches bytes [byteStart, byteEnd) of the underlying data into a new
+ * ArrayBuffer. The signal aborts once every caller waiting for the range
+ * has aborted.
+ */
+export type RangeFetcher = (
+  byteStart: number,
+  byteEnd: number,
+  signal: AbortSignal,
+) => Promise<ArrayBuffer>;
+
+export interface ChunkedDataViewOptions {
+  /** Async function that fetches a byte range. */
+  fetcher: RangeFetcher;
+  /** Total size of the data in bytes. */
+  totalByteLength: number;
+  /** Size of each cached chunk in bytes (default 64 KiB). */
+  chunkSize?: number;
+}
+
+interface PendingRead {
+  byteStart: number;
+  buffer: Promise<ArrayBuffer>;
+  controller: AbortController;
+  /** Callers that still want the result. */
+  waiters: number;
+  /** The chunks this read fills, [firstChunk, endChunk); none if uncached. */
+  firstChunk: number;
+  endChunk: number;
+}
+
+/**
  * ChunkedDataView provides lazy, range-based access to large file data
  * without loading the entire file into memory.
  *
@@ -12,43 +43,43 @@ const MAX_CACHED_CHUNKS = 16;
  * larger than that is fetched in one piece and not cached.
  */
 class ChunkedDataView {
-  /**
-   * @param {object} options
-   * @param {function(number, number, AbortSignal): Promise<ArrayBuffer>} options.fetcher -
-   *   Async function that fetches a byte range: fetcher(byteStart, byteEnd, signal)
-   *   Returns a new ArrayBuffer for the requested range. The signal aborts
-   *   once every caller waiting for the range has aborted.
-   * @param {number} options.totalByteLength - Total size of the data in bytes
-   * @param {number} [options.chunkSize=65536] - Size of each cached chunk in bytes (default 64KB)
-   */
-  constructor({ fetcher, totalByteLength, chunkSize = 65536 }) {
+  fetcher: RangeFetcher;
+  totalByteLength: number;
+  chunkSize: number;
+  _cache: Map<number, ArrayBuffer>;
+  /** Pending reads by chunk index; one read can cover several chunks. */
+  _inFlight: Map<number, PendingRead>;
+
+  constructor({
+    fetcher,
+    totalByteLength,
+    chunkSize = 65536,
+  }: ChunkedDataViewOptions) {
     this.fetcher = fetcher;
     this.totalByteLength = totalByteLength;
     this.chunkSize = chunkSize;
-    /** @type {Map<number, ArrayBuffer>} */
     this._cache = new Map();
-    /** Pending reads by chunk index; one read can cover several chunks */
     this._inFlight = new Map();
   }
 
-  /**
-   * Total byte length of the data
-   * @returns {number}
-   */
-  get byteLength() {
+  /** Total byte length of the data. */
+  get byteLength(): number {
     return this.totalByteLength;
   }
 
   /**
-   * Fetch a range of bytes as an ArrayBuffer.
+   * Fetch a range of bytes as a new ArrayBuffer.
    *
-   * @param {number} byteStart - Start byte offset (inclusive)
-   * @param {number} byteEnd - End byte offset (exclusive)
-   * @param {AbortSignal[]} [signals] - Any of these rejects this call. A fetch
-   *   shared with other callers continues until they have all aborted.
-   * @returns {Promise<ArrayBuffer>} The requested data
+   * @param byteStart - Start byte offset (inclusive)
+   * @param byteEnd - End byte offset (exclusive); clamped to the data size
+   * @param signals - Any of these rejects this call. A fetch shared with
+   *   other callers continues until they have all aborted.
    */
-  async getRange(byteStart, byteEnd, signals = []) {
+  async getRange(
+    byteStart: number,
+    byteEnd: number,
+    signals: AbortSignal[] = [],
+  ): Promise<ArrayBuffer> {
     byteEnd = Math.min(byteEnd, this.totalByteLength);
     if (byteStart >= byteEnd) {
       return new ArrayBuffer(0);
@@ -59,7 +90,10 @@ class ChunkedDataView {
 
     // Start every fetch before waiting, so separate misses load in parallel
     const lastChunk = Math.floor((byteEnd - 1) / this.chunkSize);
-    const parts = [];
+    const parts: Array<{
+      byteStart: number;
+      buffer: ArrayBuffer | Promise<ArrayBuffer>;
+    }> = [];
     let chunk = Math.floor(byteStart / this.chunkSize);
     while (chunk <= lastChunk) {
       const cached = this._cache.get(chunk);
@@ -82,7 +116,7 @@ class ChunkedDataView {
     const buffers = await Promise.all(parts.map((part) => part.buffer));
     const result = new Uint8Array(byteEnd - byteStart);
     buffers.forEach((buffer, i) => {
-      const partStart = parts[i].byteStart;
+      const partStart = parts[i]!.byteStart;
       const start = Math.max(byteStart, partStart);
       const end = Math.min(byteEnd, partStart + buffer.byteLength);
       result.set(
@@ -96,13 +130,15 @@ class ChunkedDataView {
   /**
    * Fetch a range of data and return it as a typed array.
    *
-   * @template {Int8ArrayConstructor|Uint8ArrayConstructor|Int16ArrayConstructor|Uint16ArrayConstructor|Int32ArrayConstructor|Uint32ArrayConstructor|Float32ArrayConstructor|Float64ArrayConstructor} T
-   * @param {T} TypedArrayClass - The TypedArray constructor to use
-   * @param {number} elementStart - Start element index (inclusive)
-   * @param {number} elementEnd - End element index (exclusive)
-   * @returns {Promise<InstanceType<T>>} The requested data as a typed array
+   * @param TypedArrayClass - The TypedArray constructor to use
+   * @param elementStart - Start element index (inclusive)
+   * @param elementEnd - End element index (exclusive)
    */
-  async getTypedRange(TypedArrayClass, elementStart, elementEnd) {
+  async getTypedRange<T extends ArrayBufferView>(
+    TypedArrayClass: { new (buf: ArrayBuffer): T; BYTES_PER_ELEMENT: number },
+    elementStart: number,
+    elementEnd: number,
+  ): Promise<T> {
     const bytesPerElement = TypedArrayClass.BYTES_PER_ELEMENT;
     const byteStart = elementStart * bytesPerElement;
     const byteEnd = elementEnd * bytesPerElement;
@@ -114,16 +150,13 @@ class ChunkedDataView {
    * Clear cached chunks and prevent outstanding fetches from refilling them.
    * Outstanding fetches still finish.
    */
-  clearCache() {
+  clearCache(): void {
     this._cache.clear();
     this._inFlight.clear();
   }
 
-  /**
-   * Get the number of cached chunks.
-   * @returns {number}
-   */
-  get cachedChunks() {
+  /** Number of retained chunks (at most 16). */
+  get cachedChunks(): number {
     return this._cache.size;
   }
 
@@ -132,7 +165,7 @@ class ChunkedDataView {
    *
    * @private
    */
-  _startRead(byteStart, byteEnd) {
+  _startRead(byteStart: number, byteEnd: number): PendingRead {
     const controller = new AbortController();
     const buffer = Promise.resolve()
       .then(() => this.fetcher(byteStart, byteEnd, controller.signal))
@@ -142,7 +175,14 @@ class ChunkedDataView {
         }
         return buf;
       });
-    return { byteStart, buffer, controller, waiters: 0 };
+    return {
+      byteStart,
+      buffer,
+      controller,
+      waiters: 0,
+      firstChunk: 0,
+      endChunk: 0,
+    };
   }
 
   /**
@@ -150,7 +190,7 @@ class ChunkedDataView {
    *
    * @private
    */
-  _wait(read, signals) {
+  _wait(read: PendingRead, signals: AbortSignal[]): Promise<ArrayBuffer> {
     read.waiters++;
     return raceAbort(read.buffer, signals).catch((err) => {
       read.waiters--;
@@ -167,7 +207,7 @@ class ChunkedDataView {
    *
    * @private
    */
-  _forget(read) {
+  _forget(read: PendingRead): void {
     for (let i = read.firstChunk; i < read.endChunk; i++) {
       if (this._inFlight.get(i) === read) this._inFlight.delete(i);
     }
@@ -179,7 +219,7 @@ class ChunkedDataView {
    *
    * @private
    */
-  _fetchChunks(firstChunk, lastChunk) {
+  _fetchChunks(firstChunk: number, lastChunk: number): PendingRead {
     let endChunk = firstChunk + 1;
     while (
       endChunk <= lastChunk &&
@@ -203,7 +243,7 @@ class ChunkedDataView {
           // Copy each chunk so eviction can release its bytes independently.
           this._cache.set(i, buffer.slice(offset, offset + this.chunkSize));
           if (this._cache.size > MAX_CACHED_CHUNKS) {
-            this._cache.delete(this._cache.keys().next().value);
+            this._cache.delete(this._cache.keys().next().value!);
           }
         }
         this._forget(read);

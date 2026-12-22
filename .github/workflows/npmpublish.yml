@@ -17,6 +17,7 @@ jobs:
       - run: npm run lint:check
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:package
 
   publish-npm:
     needs: build

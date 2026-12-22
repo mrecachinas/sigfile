@@ -89,56 +89,40 @@
     "parsing",
     "file-parser"
   ],
-  "prettier": {
-    "overrides": [
-      {
-        "files": [
-          "*.js",
-          "src/**/*.js",
-          "tests/**/*.js",
-          "package.json"
-        ],
-        "options": {
-          "singleQuote": true,
-          "tabWidth": 2
-        }
-      }
-    ]
-  },
   "scripts": {
-    "build:prod": "npm run clean && npx rollup -c --environment NODE_ENV:production",
-    "build:dev": "npm run clean && npx rollup -c",
-    "check:dist": "npx eslint -c eslint.dist.config.mjs dist",
-    "clean": "rm -rf ./dist",
-    "eslint": "npx eslint . --fix",
-    "eslint:check": "npx eslint .",
-    "generate-docs": "rm -rf ./doc/; npx jsdoc --configure .jsdoc.json --verbose",
-    "lint": "npm run prettier && npm run eslint",
-    "lint:check": "npm run prettier:check && npm run eslint:check",
+    "build:prod": "npm run clean && rollup -c --environment NODE_ENV:production && npm run build:types",
+    "build:dev": "npm run clean && rollup -c && npm run build:types",
+    "build:types": "tsc -p tsconfig.build.json && node scripts/write-type-entries.mjs",
+    "check:dist": "node scripts/check-dist.mjs",
+    "clean": "rm -rf ./dist ./types",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "generate-docs": "rm -rf ./doc && typedoc --out doc/sigfile/$npm_package_version",
+    "lint": "biome check --fix .",
+    "lint:check": "biome check .",
     "prepack": "npm run build:prod && npm run check:dist",
-    "prettier": "npx prettier --ignore-path .gitignore --write \"**/*{.js,.mjs,.css,.json}\"",
-    "prettier:check": "npx prettier --check --ignore-path .gitignore \"**/*{.js,.mjs,.css,.json}\"",
+    "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "bench": "vitest bench --run benchmarks/",
     "test:coverage": "vitest run --coverage",
-    "typecheck": "tsc"
+    "test:package": "node scripts/test-package.mjs",
+    "bench": "vitest bench --run benchmarks/"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.7",
-    "@babel/preset-env": "^7.29.7",
-    "@eslint/js": "^9.0.0",
+    "@arethetypeswrong/cli": "^0.18.6",
+    "@babel/core": "^7.29.21",
+    "@babel/preset-env": "^7.29.20",
+    "@babel/preset-typescript": "^7.29.17",
+    "@biomejs/biome": "^2.4.8",
     "@rollup/plugin-babel": "^6.1.0",
-    "@rollup/plugin-json": "^6.0.0",
-    "@rollup/plugin-terser": "^1.0.0",
+    "@rollup/plugin-node-resolve": "^16.1.0",
+    "@rollup/plugin-replace": "^6.1.0",
+    "@rollup/plugin-terser": "^1.1.0",
+    "@types/node": "^22.20.8",
     "@vitest/coverage-v8": "^4.1.11",
-    "docdash": "^2.0.2",
-    "eslint": "^9.0.0",
-    "eslint-config-prettier": "^9.0.0",
-    "globals": "^15.0.0",
-    "jsdoc": "^4.0.5",
+    "acorn": "^8.19.2",
     "jsdom": "^29.1.1",
-    "prettier": "^3.0.0",
-    "rollup": "^4.0.0",
+    "rollup": "^4.71.1",
+    "typedoc": "^0.28.20",
     "typescript": "^5.9.3",
     "vitest": "^4.1.11"
   }

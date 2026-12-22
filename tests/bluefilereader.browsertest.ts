@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { bluefile } from '../src/index';
+
 import { pathToFileURL } from 'node:url';
-import { readArrayBuffer, DATA_DIR } from './helpers';
+import type { BlueHeader } from '../src/bluefile';
+import { bluefile } from '../src/index';
+import { DATA_DIR, onloadArgs, readArrayBuffer } from './helpers';
 
 const BASE_URL = 'http://127.0.0.1:3000/tests/dat';
 
@@ -11,8 +13,8 @@ describe('bluefile.BlueFileReader', () => {
   });
   it('should fail gracefully', async () => {
     const bfr = new bluefile.BlueFileReader();
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http('foo/bar/baz', resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http('foo/bar/baz', onload);
     });
     expect(hdr).to.be.null;
   });
@@ -24,17 +26,17 @@ describe('bluefile.BlueFileReader', () => {
   });
   it('should pass HTTP errors to onload', async () => {
     const bfr = new bluefile.BlueFileReader();
-    const [hdr, err] = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/missing.tmp`, (...args) => resolve(args));
+    const [hdr, err] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/missing.tmp`, onload);
     });
     expect(hdr).to.be.null;
     expect(err.message).to.contain('HTTP 404');
   });
   it('should pass network errors to onload', async () => {
     const bfr = new bluefile.BlueFileReader();
-    const [hdr, err] = await new Promise((resolve) => {
+    const [hdr, err] = await onloadArgs<BlueHeader>((onload) => {
       // Port 1 is reserved and nothing listens on it
-      bfr.read_http('http://127.0.0.1:1/sin.tmp', (...args) => resolve(args));
+      bfr.read_http('http://127.0.0.1:1/sin.tmp', onload);
     });
     expect(hdr).to.be.null;
     expect(err.message).to.contain('Network error');
@@ -45,7 +47,7 @@ describe('bluefile.BlueFileReader', () => {
     bfr.read_http(`${BASE_URL}/sin.tmp`, onload).abort();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(onload).toHaveBeenCalledTimes(1);
-    const [hdr, err] = onload.mock.calls[0];
+    const [hdr, err] = onload.mock.calls[0]!;
     expect(hdr).to.be.null;
     expect(err.name).to.equal('AbortError');
   });
@@ -53,18 +55,16 @@ describe('bluefile.BlueFileReader', () => {
     vi.stubGlobal(
       'XMLHttpRequest',
       class {
+        ontimeout?: () => void;
         open() {}
         send() {
-          setTimeout(() => this.ontimeout());
+          setTimeout(() => this.ontimeout!());
         }
       },
     );
     try {
-      const [hdr, err] = await new Promise((resolve) => {
-        new bluefile.BlueFileReader().read_http(
-          `${BASE_URL}/sin.tmp`,
-          (...args) => resolve(args),
-        );
+      const [hdr, err] = await onloadArgs<BlueHeader>((onload) => {
+        new bluefile.BlueFileReader().read_http(`${BASE_URL}/sin.tmp`, onload);
       });
       expect(hdr).to.be.null;
       expect(err.name).to.equal('TimeoutError');
@@ -76,7 +76,7 @@ describe('bluefile.BlueFileReader', () => {
     const onload = vi.fn(() => {
       throw new Error('boom');
     });
-    const error = await new Promise((resolve) => {
+    const error = await new Promise<Error>((resolve) => {
       window.addEventListener(
         'error',
         (e) => {
@@ -92,8 +92,8 @@ describe('bluefile.BlueFileReader', () => {
   });
   it('should read file:// URLs', async () => {
     const url = pathToFileURL(`${DATA_DIR}/sin.tmp`).href;
-    const hdr = await new Promise((resolve) => {
-      new bluefile.BlueFileReader().read_http(url, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      new bluefile.BlueFileReader().read_http(url, onload);
     });
     expect(hdr.file_name).to.equal('sin.tmp');
     expect(hdr.size).to.equal(4096);
@@ -103,20 +103,18 @@ describe('bluefile.BlueFileReader', () => {
     vi.stubGlobal(
       'XMLHttpRequest',
       class {
+        status = 0;
+        response = response;
+        onload?: () => void;
         open() {}
         send() {
-          this.status = 0;
-          this.response = response;
-          setTimeout(() => this.onload());
+          setTimeout(() => this.onload!());
         }
       },
     );
     try {
-      const hdr = await new Promise((resolve) => {
-        new bluefile.BlueFileReader().read_http(
-          'file:///data/sin.tmp',
-          resolve,
-        );
+      const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+        new bluefile.BlueFileReader().read_http('file:///data/sin.tmp', onload);
       });
       expect(hdr.file_name).to.equal('sin.tmp');
       expect(hdr.size).to.equal(4096);
@@ -126,19 +124,19 @@ describe('bluefile.BlueFileReader', () => {
   });
   it('should parse type 1000 double data', async () => {
     const bfr = new bluefile.BlueFileReader();
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/sin.tmp`, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/sin.tmp`, onload);
     });
     expect(hdr).to.not.be.null;
-    expect(hdr.buf.byteLength).to.equal(33280);
-    expect(hdr.dview.length).to.equal(4096);
+    expect(hdr.buf!.byteLength).to.equal(33280);
+    expect(hdr.dview!.length).to.equal(4096);
     expect(hdr.file_name).to.equal('sin.tmp');
     expect(hdr.version).to.equal('BLUE');
     expect(hdr.headrep).to.equal('EEEI');
     expect(hdr.datarep).to.equal('EEEI');
     expect(hdr.timecode).to.equal(0);
     expect(hdr.type).to.equal(1000);
-    expect(hdr['class']).to.equal(1);
+    expect(hdr.class).to.equal(1);
     expect(hdr.format).to.equal('SD');
     expect(hdr.spa).to.equal(1);
     expect(hdr.bps).to.equal(8);
@@ -155,17 +153,17 @@ describe('bluefile.BlueFileReader', () => {
     expect(hdr.yunits).to.equal(0);
     expect(hdr.data_start).to.equal(512.0);
     expect(hdr.data_size).to.equal(32768);
-    expect(hdr.dview[0]).to.equal(1);
-    expect(hdr.dview[1]).to.equal(0.9980267284282716);
-    expect(hdr.dview[2]).to.equal(0.9921147013144778);
-    expect(hdr.dview[4093]).to.equal(0.9048270524660175);
-    expect(hdr.dview[4094]).to.equal(0.9297764858882493);
-    expect(hdr.dview[4095]).to.equal(0.9510565162951516);
+    expect(hdr.dview![0]).to.equal(1);
+    expect(hdr.dview![1]).to.equal(0.9980267284282716);
+    expect(hdr.dview![2]).to.equal(0.9921147013144778);
+    expect(hdr.dview![4093]).to.equal(0.9048270524660175);
+    expect(hdr.dview![4094]).to.equal(0.9297764858882493);
+    expect(hdr.dview![4095]).to.equal(0.9510565162951516);
   });
   it('should load type 2000 SD data correctly from buffer', async () => {
     const bfr = new bluefile.BlueFileReader();
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/penny.prm`, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/penny.prm`, onload);
     });
     expect(hdr).to.not.be.null;
     expect(hdr.type).to.equal(2000);
@@ -178,19 +176,19 @@ describe('bluefile.BlueFileReader', () => {
   });
   it('should parse complex float data', async () => {
     const bfr = new bluefile.BlueFileReader();
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/pulse_cx.tmp`, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/pulse_cx.tmp`, onload);
     });
     expect(hdr).to.not.be.null;
-    expect(hdr.buf.byteLength).to.equal(131584);
-    expect(hdr.dview.length).to.equal(400);
+    expect(hdr.buf!.byteLength).to.equal(131584);
+    expect(hdr.dview!.length).to.equal(400);
     expect(hdr.file_name).to.equal('pulse_cx.tmp');
     expect(hdr.version).to.equal('BLUE');
     expect(hdr.headrep).to.equal('EEEI');
     expect(hdr.datarep).to.equal('EEEI');
     expect(hdr.timecode).to.equal(0);
     expect(hdr.type).to.equal(1000);
-    expect(hdr['class']).to.equal(1);
+    expect(hdr.class).to.equal(1);
     expect(hdr.format).to.equal('CF');
     expect(hdr.spa).to.equal(2);
     expect(hdr.bps).to.equal(4);
@@ -210,8 +208,8 @@ describe('bluefile.BlueFileReader', () => {
   });
   it('should read bluefile ascii keywords from HTTP', async () => {
     const bfr = new bluefile.BlueFileReader();
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/lots_of_keywords.tmp`, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/lots_of_keywords.tmp`, onload);
     });
     expect(hdr).to.not.equal(null);
     let i = 1;
@@ -226,25 +224,25 @@ describe('bluefile.BlueFileReader', () => {
       if (i <= 20) {
         strpad = '';
       }
-      let str = '' + i;
-      let keypad = '000';
-      let ans = keypad.substring(0, keypad.length - str.length) + str;
-      let key = 'KEYWORD_' + ans;
-      let value = '[value___' + ans + strpad + ']';
+      const str = `${i}`;
+      const keypad = '000';
+      const ans = keypad.substring(0, keypad.length - str.length) + str;
+      const key = `KEYWORD_${ans}`;
+      let value = `[value___${ans}${strpad}]`;
       if (i > 50 && i <= 100) {
         value += ' ';
       }
-      expect(hdr.ext_header[key]).to.equal(value);
+      expect(hdr.ext_header).to.have.property(key, value);
       i++;
     }
   });
   it('should read all keywords as JSON (default) from HTTP', async () => {
     const bfr = new bluefile.BlueFileReader(); //defaults are to use dict
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/keyword_test_file.tmp`, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/keyword_test_file.tmp`, onload);
     });
     expect(hdr).to.not.equal(null);
-    let keywords = {
+    const keywords = {
       B_TEST: 123,
       I_TEST: 1337,
       L_TEST: 113355,
@@ -256,19 +254,17 @@ describe('bluefile.BlueFileReader', () => {
       B_TEST2: 99,
       STRING_TEST2: 'Goodbye World',
     };
-    for (let prop in keywords) {
-      expect(hdr.ext_header[prop]).to.equal(keywords[prop]);
-    }
+    expect(hdr.ext_header).to.include(keywords);
   });
   it('should read all keywords as JSON (json) from HTTP', async () => {
     const bfr = new bluefile.BlueFileReader({
       ext_header_type: 'json',
     });
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/keyword_test_file.tmp`, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/keyword_test_file.tmp`, onload);
     });
     expect(hdr).to.not.equal(null);
-    let keywords = {
+    const keywords = {
       B_TEST: 123,
       I_TEST: 1337,
       L_TEST: 113355,
@@ -280,19 +276,17 @@ describe('bluefile.BlueFileReader', () => {
       B_TEST2: 99,
       STRING_TEST2: 'Goodbye World',
     };
-    for (let prop in keywords) {
-      expect(hdr.ext_header[prop]).to.equal(keywords[prop]);
-    }
+    expect(hdr.ext_header).to.include(keywords);
   });
   it('should read all keywords as JSON (dict) from HTTP', async () => {
     const bfr = new bluefile.BlueFileReader({
       ext_header_type: 'dict',
     });
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/keyword_test_file.tmp`, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/keyword_test_file.tmp`, onload);
     });
     expect(hdr).to.not.equal(null);
-    let keywords = {
+    const keywords = {
       B_TEST: 123,
       I_TEST: 1337,
       L_TEST: 113355,
@@ -304,19 +298,17 @@ describe('bluefile.BlueFileReader', () => {
       B_TEST2: 99,
       STRING_TEST2: 'Goodbye World',
     };
-    for (let prop in keywords) {
-      expect(hdr.ext_header[prop]).to.equal(keywords[prop]);
-    }
+    expect(hdr.ext_header).to.include(keywords);
   });
   it('should read all keywords as JSON ({}) from HTTP', async () => {
     const bfr = new bluefile.BlueFileReader({
       ext_header_type: {},
     });
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/keyword_test_file.tmp`, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/keyword_test_file.tmp`, onload);
     });
     expect(hdr).to.not.equal(null);
-    let keywords = {
+    const keywords = {
       B_TEST: 123,
       I_TEST: 1337,
       L_TEST: 113355,
@@ -328,19 +320,17 @@ describe('bluefile.BlueFileReader', () => {
       B_TEST2: 99,
       STRING_TEST2: 'Goodbye World',
     };
-    for (let prop in keywords) {
-      expect(hdr.ext_header[prop]).to.equal(keywords[prop], `prop: ${prop}`);
-    }
+    expect(hdr.ext_header).to.include(keywords);
   });
   it('should read all keywords as Array (list) from HTTP', async () => {
     const bfr = new bluefile.BlueFileReader({
       ext_header_type: 'list',
     });
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/keyword_test_file.tmp`, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/keyword_test_file.tmp`, onload);
     });
     expect(hdr).to.not.equal(null);
-    let keywords = [
+    const keywords = [
       {
         tag: 'B_TEST',
         value: 123,
@@ -382,26 +372,23 @@ describe('bluefile.BlueFileReader', () => {
         value: 'Goodbye World',
       },
     ];
-    for (let i = 0; i < keywords.length; i++) {
-      expect(hdr.ext_header[i].tag).to.equal(keywords[i].tag);
-      expect(hdr.ext_header[i].value).to.equal(keywords[i].value);
-    }
+    expect(hdr.ext_header).to.eql(keywords);
   });
   it('should parse scalar packed data', async () => {
     const bfr = new bluefile.BlueFileReader();
-    const hdr = await new Promise((resolve) => {
-      bfr.read_http(`${BASE_URL}/scalarpacked.tmp`, resolve);
+    const [hdr] = await onloadArgs<BlueHeader>((onload) => {
+      bfr.read_http(`${BASE_URL}/scalarpacked.tmp`, onload);
     });
     expect(hdr).to.not.equal(null);
-    expect(hdr.buf.byteLength).to.eql(1024);
-    expect(hdr.dview.length).to.eql(1024);
+    expect(hdr.buf!.byteLength).to.eql(1024);
+    expect(hdr.dview!.length).to.eql(1024);
     expect(hdr.file_name).to.eql('scalarpacked.tmp');
     expect(hdr.version).to.eql('BLUE');
     expect(hdr.headrep).to.eql('EEEI');
     expect(hdr.datarep).to.eql('EEEI');
     expect(hdr.timecode).to.eql(0);
     expect(hdr.type).to.eql(1000);
-    expect(hdr['class']).to.eql(1);
+    expect(hdr.class).to.eql(1);
     expect(hdr.format).to.eql('SP');
     expect(hdr.spa).to.eql(1);
     expect(hdr.bps).to.eql(0.125);
@@ -419,6 +406,6 @@ describe('bluefile.BlueFileReader', () => {
     expect(hdr.data_start).to.eql(512.0);
     expect(hdr.data_size).to.eql(128);
     // First data byte (at data_start) is 0b11000111
-    expect(hdr.dview.subarray(0, 8)).to.eql([1, 1, 0, 0, 0, 1, 1, 1]);
+    expect(hdr.dview!.subarray(0, 8)).to.eql([1, 1, 0, 0, 0, 1, 1, 1]);
   });
 });
