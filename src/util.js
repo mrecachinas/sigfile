@@ -93,6 +93,21 @@ function update(dst, src) {
 }
 
 /**
+ * Whether `buf` is an ArrayBuffer or SharedArrayBuffer. Doesn't use
+ * instanceof, which fails for buffers from another realm (iframes, jsdom).
+ *
+ * @private
+ * @param {*} buf
+ * @returns {boolean}
+ */
+function isArrayBuffer(buf) {
+  const type = Object.prototype.toString.call(buf);
+  return (
+    type === '[object ArrayBuffer]' || type === '[object SharedArrayBuffer]'
+  );
+}
+
+/**
  * Clamp a 64-bit integer value to what a JS number can represent exactly,
  * returning +/-Infinity when it doesn't fit. Callers that read many values
  * count the infinite results and warn once, rather than once per value.
@@ -151,12 +166,13 @@ function getUint64(dataView, index, littleEndian) {
  * @memberOf util
  * @param {ArrayBuffer} buf - Source buffer
  * @param {number} offset - Byte offset of the first element
- * @param {number} count - Number of elements
+ * @param {number} count - Number of elements; a partial element is dropped,
+ *   as typed array constructors do
  * @param {number} width - Bytes per element (2, 4, or 8)
  * @returns {ArrayBuffer} A new buffer holding the byte-swapped elements
  */
 function swapBytes(buf, offset, count, width) {
-  const byteLength = count * width;
+  const byteLength = Math.floor(count) * width;
   const src = new DataView(buf, offset, byteLength);
   const out = new ArrayBuffer(byteLength);
   const dst = new DataView(out);
@@ -313,6 +329,7 @@ export {
   getInt64,
   getUint64,
   swapBytes,
+  isArrayBuffer,
   ab2str,
   str2ab,
   pow2,

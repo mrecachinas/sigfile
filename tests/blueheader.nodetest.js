@@ -153,6 +153,59 @@ describe('BlueHeader', () => {
   });
 });
 
+describe('BlueHeader corrupt keywords', () => {
+  // keyword_test_file.tmp is EEEI with its extended header at byte 512
+  const withKeywordLength = async (index, lkey) => {
+    const buf = await readArrayBuffer('keyword_test_file.tmp');
+    const dv = new DataView(buf);
+    let offset = 512;
+    for (let ii = 0; ii < index; ii++) {
+      offset += dv.getUint32(offset, true);
+    }
+    dv.setUint32(offset, lkey, true);
+    return buf;
+  };
+
+  it('should reject a zero keyword length instead of looping forever', async () => {
+    const buf = await withKeywordLength(0, 0);
+    expect(() => new BlueHeader(buf)).to.throw(
+      'Invalid extended header keyword size',
+    );
+  });
+
+  it('should reject a keyword length past the extended header', async () => {
+    const buf = await withKeywordLength(1, 0xffffffff);
+    expect(() => new BlueHeader(buf)).to.throw(
+      'Invalid extended header keyword size',
+    );
+  });
+
+  it('should reject a keyword too short for its data', async () => {
+    const buf = await readArrayBuffer('keyword_test_file.tmp');
+    // The first keyword is B_TEST, format B (1 byte): claim no data bytes
+    const dv = new DataView(buf);
+    const lkey = dv.getUint32(512, true);
+    dv.setUint16(512 + 4, lkey, true);
+    dv.setUint8(512 + 6, lkey - 8);
+    expect(() => new BlueHeader(buf)).to.throw(/Incomplete keyword data/);
+  });
+});
+
+describe('BlueHeader.setData with packed bits', () => {
+  it.each([
+    ['a typed array', new Uint8Array([0x80, 0x40])],
+    ['an array', [0x80, 0x40]],
+    ['a 2-D array', [[0x80], [0x40]]],
+  ])('should read every bit of %s of bytes', (_, data) => {
+    const hdr = new BlueHeader(null);
+    hdr.format = 'SP';
+    hdr['class'] = 1;
+    hdr.setData(data);
+    expect(hdr.size).to.equal(16);
+    expect(hdr.dview.subarray(0, 10)).to.eql([1, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+  });
+});
+
 describe('BlueHeader big-endian', () => {
   const FIXTURES = [
     'sin.tmp',
@@ -223,6 +276,40 @@ describe('BlueHeader big-endian', () => {
       false,
     );
     expect(Array.from(hdr.dview)).to.eql([1, 2]);
+  });
+
+  it.each(['VAX ', 'CRAY', '\0\0\0\0'])(
+    'should reject datarep %j instead of byte-swapping it',
+    async (datarep) => {
+      const buf = await readArrayBuffer('sin.tmp');
+      new Uint8Array(buf, 8, 4).set(
+        Array.from(datarep).map((c) => c.charCodeAt(0)),
+      );
+      expect(() => new BlueHeader(buf)).to.throw(
+        /Unsupported Bluefile data representation/,
+      );
+      // The header itself is still readable
+      const hdr = new BlueHeader(buf.slice(0, 512), { header_only: true });
+      expect(hdr.size).to.equal(4096);
+    },
+  );
+
+  it('should drop a partial trailing value in either byte order', async () => {
+    const buf = (await readArrayBuffer('sin.tmp')).slice(0, 512 + 20);
+    new DataView(buf).setFloat64(40, 20, true); // 2.5 doubles
+    const expected = Array.from(new BlueHeader(buf).dview);
+    expect(expected).to.have.length(2);
+    const swapped = new BlueHeader(bluefileToBigEndian(buf));
+    expect(Array.from(swapped.dview)).to.eql(expected);
+  });
+
+  it('should read data from a SharedArrayBuffer at its offset', async () => {
+    const buf = await readArrayBuffer('sin.tmp');
+    const shared = new SharedArrayBuffer(buf.byteLength);
+    new Uint8Array(shared).set(new Uint8Array(buf));
+    const hdr = new BlueHeader(shared);
+    expect(Array.from(hdr.dview)).to.eql(Array.from(new BlueHeader(buf).dview));
+    expect(hdr.dview.buffer).to.equal(shared);
   });
 
   it('should not expose packed-bit padding as samples', async () => {

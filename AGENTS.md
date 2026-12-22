@@ -119,14 +119,16 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
 ### Bluefiles
 
 - The header (`headrep`) and data (`datarep`) can each be little-endian
-  (`EEEI`) or big-endian (`IEEE`).
+  (`EEEI`) or big-endian (`IEEE`). `_checkDataRep` rejects any other
+  `datarep` before data is read.
 - `setData` views data in the host's byte order in place, and copies data in
   the other order through `util.swapBytes`. Keep the host-order path
   copy-free: SigPlot's streaming mode depends on it, and
   `tests/blueheader.nodetest.js` checks both paths.
 - Packed-bit (`SP`) data is a `BitArray` covering only the data section:
   `new BitArray(buf, byteOffset, length)`, with `length` in bits. `length`
-  is the logical bit count, so padding in the last byte isn't data.
+  is the logical bit count, so padding in the last byte isn't data. Inside
+  `BitArray` methods `this` is the Proxy, so read `this.u8` once before a loop.
 - `setData(buf, 0, end)` is an explicit range: test `offset` and `data_end`
   against `null`, never for falsiness.
 
@@ -143,8 +145,9 @@ aborts (`err.name === 'AbortError'`), and timeouts (`'TimeoutError'`).
   `dims` (imaginary too). `_readSparse` validates `ir`/`jc` and refuses to
   expand past `MatHeader.MAX_DENSE_ELEMENTS`, since a small sparse file can
   describe a huge dense array.
-- `miUTF8` char data is decoded to UTF-16 code units by `_decodeUtf8`, like
-  MATLAB's `char`. Don't use `TextDecoder`, which isn't in older targets and
+- `miUTF8` char data is decoded by `_decodeUtf8` to UTF-16 code units, like
+  MATLAB's `char`, or to code points if the dimensions count those, as scipy's
+  do. Don't use `TextDecoder`, which isn't in older targets and
   replaces invalid bytes silently.
 - `{ header_only: true }` (used by `readheader`) parses flags, `dims`, and
   name and sets `size`, without reading values.

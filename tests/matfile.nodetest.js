@@ -149,6 +149,12 @@ describe('MatHeader data elements', () => {
       type: Float64Array,
       dview: [1, Math.pow(2, 32) + 5, Infinity],
     },
+    'char_emoji.mat': {
+      arrayClassName: 'mxCHAR_CLASS',
+      dims: [1, 4],
+      type: Uint32Array,
+      dview: [0x68, 0x69, 0x20, 0x1f600],
+    },
     'compacted.mat': {
       arrayClassName: 'mxDOUBLE_CLASS',
       dims: [1, 3],
@@ -231,6 +237,20 @@ describe('MatHeader data elements', () => {
     ).to.eql([1, 2, 3]);
   });
 
+  it('should copy plain arrays in createArray, whatever the byte order', () => {
+    const hdr = new MatHeader(null);
+    for (const littleEndian of [true, false]) {
+      const values = hdr.createArray(
+        [1, 2],
+        0,
+        undefined,
+        'miDOUBLE',
+        littleEndian,
+      );
+      expect(Array.from(values)).to.eql([1, 2]);
+    }
+  });
+
   it('should copy values that are not aligned to their element size', () => {
     const bytes = new Uint8Array(9);
     new DataView(bytes.buffer).setFloat64(1, Math.PI, true);
@@ -246,11 +266,12 @@ describe('MatHeader data elements', () => {
 
   it('should read a data element with setData', async () => {
     const buf = await readArrayBuffer('compacted.mat');
-    const hdr = new MatHeader(buf);
+    const hdr = new MatHeader(null);
     // The values element is the last 8 bytes; setData takes a 1-based index
     hdr.setData(buf, new DataView(buf), buf.byteLength - 8 + 1, true);
     expect(hdr.dview).to.be.instanceOf(Uint8Array);
     expect(Array.from(hdr.dview)).to.eql([1, 2, 250]);
+    expect(hdr.size).to.equal(3);
   });
 
   it('should reject data that is not an miMATRIX', async () => {

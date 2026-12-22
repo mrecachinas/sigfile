@@ -1,3 +1,20 @@
+import { isArrayBuffer } from './util';
+
+// Bits are stored MSB first. idx / 8 rather than idx >> 3, which overflows
+// for indices past 2^31.
+function readBit(u8, idx) {
+  return (u8[Math.floor(idx / 8)] >> (7 - (idx & 7))) & 1;
+}
+
+function writeBit(u8, idx, val) {
+  const mask = 0x80 >> (idx & 7);
+  if (val) {
+    u8[Math.floor(idx / 8)] |= mask;
+  } else {
+    u8[Math.floor(idx / 8)] &= ~mask;
+  }
+}
+
 /**
  * BitArray class implementing the JS `TypedArray` interface
  * for a binary array.
@@ -21,18 +38,20 @@ class BitArray {
    * const arr = new BitArray(buffer, 512, 16);
    *
    * @memberOf BitArray
-   * @param {ArrayBuffer|number} buf - Either an existing buffer containing data
-   *                                   or a number indicating the size of the BitArray
-   * @param {number} [byteOffset=0] - Byte offset into `buf` where the bits start
+   * @param {ArrayBuffer|ArrayLike<number>|number} buf - Either an existing
+   *   buffer containing data, an array of bytes to copy, or a number
+   *   indicating the size of the BitArray
+   * @param {number} [byteOffset=0] - Byte offset into `buf` where the bits
+   *   start. Like typed arrays, only an ArrayBuffer uses the range.
    * @param {number} [length] - Number of bits; defaults to the rest of `buf`
    * @returns {BitArray}
    */
   constructor(buf, byteOffset, length) {
-    if (!(buf instanceof ArrayBuffer) && typeof buf === 'number') {
+    if (typeof buf === 'number') {
       this.buffer = new ArrayBuffer(Math.ceil(buf / 8));
       this.u8 = new Uint8Array(this.buffer);
       this._length = buf;
-    } else {
+    } else if (isArrayBuffer(buf)) {
       this.buffer = buf;
       this.u8 =
         length === undefined
@@ -40,6 +59,10 @@ class BitArray {
           : new Uint8Array(buf, byteOffset || 0, Math.ceil(length / 8));
       // The last byte may hold padding past `length`; it isn't data
       this._length = length === undefined ? this.u8.byteLength * 8 : length;
+    } else {
+      this.u8 = new Uint8Array(buf);
+      this.buffer = this.u8.buffer;
+      this._length = this.u8.byteLength * 8;
     }
     return new Proxy(this, {
       get(obj, prop) {
@@ -111,9 +134,7 @@ class BitArray {
     if (!(idx >= 0 && idx < this._length)) {
       return undefined;
     }
-    const v = this.u8[idx >> 3];
-    const off = idx & 0x7;
-    return (v >> (7 - off)) & 1;
+    return readBit(this.u8, idx);
   }
 
   /**
@@ -151,12 +172,7 @@ class BitArray {
     if (!(idx >= 0 && idx < this._length)) {
       return;
     }
-    const off = idx & 0x7;
-    if (val) {
-      this.u8[idx >> 3] |= 0x80 >> off;
-    } else {
-      this.u8[idx >> 3] &= ~(0x80 >> off);
-    }
+    writeBit(this.u8, idx, val);
   }
 
   /**
@@ -172,9 +188,11 @@ class BitArray {
   setArray(array) {
     // Iterate over `array.length` in case `.forEach`
     // hasn't been defined for `array`'s type
-    const len = array.length;
+    const len = Math.min(array.length, this.length);
+    // `this` is the Proxy, so read u8 once instead of once per bit
+    const u8 = this.u8;
     for (let i = 0; i < len; i++) {
-      this.setBit(i, array[i]);
+      writeBit(u8, i, array[i]);
     }
   }
 
@@ -196,13 +214,14 @@ class BitArray {
    * @returns {number[]} Binary array in [`start`, `stop`)
    */
   subarray(start, stop) {
-    let sub = [];
-    start = start == null ? 0 : start;
-    start = start < 0 ? 0 : start;
-    stop = stop == null ? this.length : stop;
-    stop = stop > this.length ? this.length : stop;
+    const sub = [];
+    const length = this.length;
+    start = Math.max(Math.trunc(start) || 0, 0);
+    stop = stop == null ? length : Math.min(Math.trunc(stop) || 0, length);
+    // `this` is the Proxy, so read u8 once instead of once per bit
+    const u8 = this.u8;
     for (let i = start; i < stop; i++) {
-      sub.push(this.getBit(i));
+      sub.push(readBit(u8, i));
     }
     return sub;
   }

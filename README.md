@@ -82,15 +82,17 @@ Once a read starts, `onload` is called exactly once.
 
 **Bluefiles** (type 1000 and 2000): headers and data in either byte order
 (`EEEI` little-endian or `IEEE` big-endian). Data in the host's byte order is
-viewed in place; data in the other order is copied and byte-swapped.
+viewed in place; data in the other order is copied and byte-swapped. Other
+data representations, such as `VAX`, throw an error.
 
 **MAT-files** (Level 5, `save -v6`): the first variable in the file, which may
 be a numeric, logical, char, or sparse array of any dimension, in either byte
 order. `header.dview` holds the real values in MATLAB's column-major order,
 with the shape in `header.dims`; complex arrays add `header.dviewImag`, and
 sparse arrays are expanded to dense (up to `MatHeader.MAX_DENSE_ELEMENTS`
-values). UTF-8 char arrays hold UTF-16 code units. Truncated files, and
-values that don't match the dimensions, throw an error. Compressed (`-v7`, MATLAB's default) and
+values). Char arrays hold UTF-16 code units, or code points in files whose
+dimensions count those, as scipy's do. Truncated files, and values that don't
+match the dimensions, throw an error. Compressed (`-v7`, MATLAB's default) and
 HDF5 (`-v7.3`) MAT-files, and cell, struct, and object arrays, throw an error;
 save with `-v6` instead.
 

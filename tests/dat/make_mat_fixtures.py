@@ -34,6 +34,7 @@ save("logical.mat", np.array([True, False, True, True]))
 save("int64.mat", np.array([-1, -(2**40), 2**40 + 7], dtype=np.int64))
 save("uint64.mat", np.array([1, 2**32 + 5, 2**53], dtype=np.uint64))
 save("char.mat", "hello")
+save("char_emoji.mat", "hi \U0001f600")  # dims count code points, not UTF-16 units
 save("struct.mat", {"a": 1.0})
 save("compressed.mat", np.arange(4, dtype=np.float64), do_compression=True)
 

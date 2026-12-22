@@ -46,7 +46,8 @@ export declare class MatHeader {
   size: number;
   /**
    * Real values in MATLAB's column-major order. Sparse arrays are expanded
-   * to dense; char arrays hold UTF-16 character codes. Undefined after
+   * to dense; char arrays hold UTF-16 code units, or code points
+   * (Uint32Array) if the file's dimensions count those. Undefined after
    * readheader(), which doesn't load the data.
    */
   dview?: TypedArray;

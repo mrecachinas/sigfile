@@ -23,7 +23,14 @@
  * under the License.
  */
 import { BaseFileReader } from './basefilereader';
-import { endianness, ab2str, getInt64, getUint64, swapBytes } from './util';
+import {
+  endianness,
+  ab2str,
+  getInt64,
+  getUint64,
+  swapBytes,
+  isArrayBuffer,
+} from './util';
 
 /**
  * MAT-files are a binary format directly supported by SigPlot.  A Level 5
@@ -98,6 +105,13 @@ class MatHeader {
   };
 
   /**
+   * Largest number of values (real plus imaginary) that a sparse array may
+   * expand to. Sparse files can describe dense arrays far larger than the
+   * file itself, so expansion past this limit throws instead of allocating.
+   */
+  static MAX_DENSE_ELEMENTS = Math.pow(2, 26);
+
+  /**
    * Typed array for the values of each numeric MATLAB class. MATLAB may
    * store values in a smaller data type than their class (for example a
    * double array of small integers as miUINT8); they are converted back.
@@ -106,13 +120,6 @@ class MatHeader {
    * @memberOf matfile
    * @private
    */
-  /**
-   * Largest number of values (real plus imaginary) that a sparse array may
-   * expand to. Sparse files can describe dense arrays far larger than the
-   * file itself, so expansion past this limit throws instead of allocating.
-   */
-  static MAX_DENSE_ELEMENTS = Math.pow(2, 26);
-
   static _CLASS_TO_TYPEDARRAY = {
     mxSPARSE_CLASS: Float64Array,
     mxDOUBLE_CLASS: Float64Array,
@@ -487,7 +494,7 @@ class MatHeader {
 
   /**
    * Reads the values of a non-sparse array, decoding UTF-8 char arrays to
-   * UTF-16 code units like MATLAB's char.
+   * the character codes that the dimensions count.
    *
    * @memberOf MatHeader
    * @private
@@ -499,6 +506,7 @@ class MatHeader {
     ) {
       return MatHeader._decodeUtf8(
         new Uint8Array(dv.buffer, tag.data, tag.nbytes),
+        this.size,
       );
     }
     return this._readValues(dv, tag, littleEndian, Values);
@@ -519,16 +527,21 @@ class MatHeader {
   }
 
   /**
-   * Decodes UTF-8 bytes into UTF-16 code units.
+   * Decodes UTF-8 bytes into character codes: UTF-16 code units, like
+   * MATLAB's char, or code points if that is what `size` counts. scipy
+   * writes dimensions in code points. The two differ only for characters
+   * past U+FFFF, such as emoji.
    *
    * @memberOf MatHeader
    * @private
    * @param {Uint8Array} bytes
-   * @returns {Uint16Array}
+   * @param {number} size - number of characters in the array's dimensions
+   * @returns {Uint16Array|Uint32Array}
    */
-  static _decodeUtf8(bytes) {
-    const units = new Uint16Array(bytes.length);
+  static _decodeUtf8(bytes, size) {
+    const points = new Uint32Array(bytes.length);
     let n = 0;
+    let surrogates = 0;
     let i = 0;
     const invalid = () =>
       new Error(`Invalid MAT-file: bad UTF-8 in char data at byte ${i}`);
@@ -538,7 +551,7 @@ class MatHeader {
       let cp;
       let min;
       if (b0 < 0x80) {
-        units[n++] = b0;
+        points[n++] = b0;
         i++;
         continue;
       } else if (b0 >= 0xc2 && b0 < 0xe0) {
@@ -570,15 +583,25 @@ class MatHeader {
         throw invalid();
       }
       if (cp >= 0x10000) {
-        cp -= 0x10000;
-        units[n++] = 0xd800 | (cp >> 10);
-        units[n++] = 0xdc00 | (cp & 0x3ff);
-      } else {
-        units[n++] = cp;
+        surrogates++;
       }
+      points[n++] = cp;
       i += need + 1;
     }
-    return units.slice(0, n);
+    if (surrogates && n === size) {
+      return points.slice(0, n);
+    }
+    const units = new Uint16Array(n + surrogates);
+    for (let j = 0, k = 0; j < n; j++) {
+      const cp = points[j];
+      if (cp >= 0x10000) {
+        units[k++] = 0xd800 | ((cp - 0x10000) >> 10);
+        units[k++] = 0xdc00 | ((cp - 0x10000) & 0x3ff);
+      } else {
+        units[k++] = cp;
+      }
+    }
+    return units;
   }
 
   /**
@@ -704,7 +727,8 @@ class MatHeader {
    *
    * @memberOf MatHeader
    * @private
-   * @param {ArrayBuffer | Array} buf -
+   * @param {ArrayBuffer | Array} buf - an Array is copied by value and
+   *   ignores offset, length, and littleEndian, as typed arrays do
    * @param {number} offset - byte offset of the first value
    * @param {number} length - number of values; defaults to the rest of buf
    * @param {string} type - MAT data type name, e.g. 'miDOUBLE'
@@ -715,6 +739,9 @@ class MatHeader {
     if (TypedArray === undefined) {
       throw `unknown type ${type}`;
     }
+    if (!isArrayBuffer(buf)) {
+      return new TypedArray(buf);
+    }
     const size = TypedArray.BYTES_PER_ELEMENT;
 
     if (offset === undefined) {
@@ -722,10 +749,7 @@ class MatHeader {
     }
 
     if (length === undefined) {
-      length =
-        buf.byteLength !== undefined
-          ? (buf.byteLength - offset) / size
-          : buf.length;
+      length = Math.floor((buf.byteLength - offset) / size);
     }
 
     const hostLittleEndian = MatHeader.ARRAY_BUFFER_ENDIANNESS === 'LE';
@@ -780,6 +804,7 @@ class MatHeader {
       buf.byteLength,
     );
     this.dview = this._readValues(dvhdr, tag, littleEndian);
+    this.size = this.dview.length;
   }
 }
 
