@@ -1,4 +1,5 @@
-# SigFile
+SigFile
+======================
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0) [![Node.js CI](https://github.com/spectriclabs/sigfile/actions/workflows/nodejs.yml/badge.svg)](https://github.com/spectriclabs/sigfile/actions/workflows/nodejs.yml) [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](.github/CONTRIBUTING.md#pull-requests) [![npm version](https://badge.fury.io/js/sigfile.svg)](https://badge.fury.io/js/sigfile)
 
@@ -15,49 +16,47 @@ npm i sigfile
 ### ESM
 
 ```javascript
-import { bluefile } from "sigfile";
-import { readFile } from "fs/promises";
+import { bluefile } from 'sigfile';
+import { readFile } from 'fs/promises';
 
-const buf = await readFile("./tests/dat/ramp.tmp");
-const header = new bluefile.BlueHeader(
-  buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
-);
+const buf = await readFile('./tests/dat/ramp.tmp');
+const header = new bluefile.BlueHeader(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
 console.log(header.type, header.format, header.size);
 ```
 
 Sub-module imports are also available:
 
 ```javascript
-import { BlueHeader } from "sigfile/bluefile";
-import { MatHeader } from "sigfile/matfile";
+import { BlueHeader } from 'sigfile/bluefile';
+import { MatHeader } from 'sigfile/matfile';
 ```
 
 ### CommonJS
 
 ```javascript
-const { bluefile } = require("sigfile");
-const fs = require("fs");
+const { bluefile } = require('sigfile');
+const fs = require('fs');
 
-fs.readFile("./tests/dat/ramp.tmp", function (err, buf) {
-  const header = new bluefile.BlueHeader(buf.buffer);
-  console.log(header);
+fs.readFile('./tests/dat/ramp.tmp', function(err, buf) {
+    const header = new bluefile.BlueHeader(buf.buffer);
+    console.log(header);
 });
 ```
 
 ### Browser (HTTP)
 
 ```javascript
-import { bluefile } from "sigfile";
+import { bluefile } from 'sigfile';
 
 const reader = new bluefile.BlueFileReader();
-const xhr = reader.read_http("https://example.com/data.tmp", (header, err) => {
-  if (!header) {
-    if (err.name !== "AbortError") {
-      console.error("Failed to load bluefile", err);
+const xhr = reader.read_http('https://example.com/data.tmp', (header, err) => {
+    if (!header) {
+        if (err.name !== 'AbortError') {
+            console.error('Failed to load bluefile', err);
+        }
+        return;
     }
-    return;
-  }
-  console.log(header.type, header.format, header.dview);
+    console.log(header.type, header.format, header.dview);
 });
 
 // xhr.abort() cancels the download; the callback then receives an
@@ -108,6 +107,24 @@ answer them with `206 Partial Content` and, cross-origin, expose
 `Content-Range`. They don't support `file://` URLs. `MatFileReader` doesn't
 support lazy reads and rejects them.
 
+## Supported formats
+
+**Bluefiles** (type 1000 and 2000): headers and data in either byte order
+(`EEEI` little-endian or `IEEE` big-endian). Data in the host's byte order is
+viewed in place; data in the other order is copied and byte-swapped. Other
+data representations, such as `VAX`, throw an error.
+
+**MAT-files** (Level 5, `save -v6`): the first variable in the file, which may
+be a numeric, logical, char, or sparse array of any dimension, in either byte
+order. `header.dview` holds the real values in MATLAB's column-major order,
+with the shape in `header.dims`; complex arrays add `header.dviewImag`, and
+sparse arrays are expanded to dense (up to `MatHeader.MAX_DENSE_ELEMENTS`
+values). Char arrays hold UTF-16 code units, or code points in files whose
+dimensions count those, as scipy's do. Truncated files, and values that don't
+match the dimensions, throw an error. Compressed (`-v7`, MATLAB's default) and
+HDF5 (`-v7.3`) MAT-files, and cell, struct, and object arrays, throw an error;
+save with `-v6` instead.
+
 ## Upgrading from 0.1.x
 
 - `package.json` now has an `exports` map. The supported entry points are
@@ -119,3 +136,7 @@ support lazy reads and rejects them.
   (`'TimeoutError'`). 0.1.x never reported aborts or timeouts.
 - Packed Bluefile bit arrays return `undefined` for out-of-bounds reads.
   Writes outside the logical length are ignored.
+- Packed-bit (`SP`) bluefiles: `dview` now covers only the data. 0.1.x also
+  included the bits of the file's header, so `size` didn't match `data_size`.
+- MAT-file values use the array's MATLAB class, such as `Float64Array` for
+  doubles, even when MATLAB stored them in a smaller type such as `miUINT8`.

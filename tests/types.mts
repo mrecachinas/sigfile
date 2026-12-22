@@ -38,6 +38,12 @@ mfr.read(new Blob([]), (hdr) => {
     const n: number = m.size;
     // @ts-expect-error dview is undefined after readheader()
     const first: number = m.dview[0];
+    const shape: number[] = m.dims;
+    const name: string = m.arrayName;
+    if (m.complex) {
+      // @ts-expect-error dviewImag is only present for complex arrays
+      const imag: Float64Array = m.dviewImag;
+    }
   }
 });
 
