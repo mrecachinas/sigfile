@@ -63,5 +63,30 @@ const ext: [number, number] | null = mem.pendingExtHeaderRange();
 // @ts-expect-error setData doesn't accept strings
 mem.setData("abc");
 
+async function lazy(file: File) {
+  const hdr = await bfr.read(file, null, { lazy: true });
+  const slice = await hdr.getDataSlice(0, 10, {
+    signal: new AbortController().signal,
+  });
+  const n: number = slice.length;
+  if ("getBit" in slice) {
+    const bit: 0 | 1 | undefined = slice.getBit(0);
+  }
+  // @ts-expect-error lazy headers have no dview
+  const len: number = hdr.dview.length;
+  hdr.clearCache();
+  const remote = await bfr.read_http("x.tmp", undefined, {
+    lazy: true,
+    signal: new AbortController().signal,
+  });
+  const range: [number, number] | null = remote.pendingExtHeaderRange();
+  // @ts-expect-error lazy reads don't take a callback
+  bfr.read(file, () => {}, { lazy: true });
+  // @ts-expect-error only BlueFileReader supports lazy reads
+  mfr.read(file, null, { lazy: true });
+  // @ts-expect-error only BlueFileReader supports lazy reads
+  mfr.read_http("x.mat", null, { lazy: true });
+}
+
 // @ts-expect-error unknown ext_header_type
 new BlueHeader(null, { ext_header_type: "xml" });

@@ -24,6 +24,7 @@
  */
 import BitArray from './bitarray';
 import { BaseFileReader } from './basefilereader';
+import { readLazyBlue } from './lazyblue';
 import { endianness, ab2str, getInt64, swapBytes, isArrayBuffer } from './util';
 
 /**
@@ -602,6 +603,56 @@ class BlueFileReader extends BaseFileReader {
    */
   constructor(options) {
     super(BlueHeader, options);
+  }
+
+  /**
+   * Read a local Bluefile. With `{ lazy: true }`, reads only the header
+   * (and the extended header, wherever it is) and returns a Promise for a
+   * BlueHeader without dview. Fetch data on demand with
+   * `hdr.getDataSlice(elementStart, elementEnd)`, which resolves to the
+   * scalars of those elements in host byte order; an element is `bpe` bytes
+   * (one frame for type 2000). Pass `{ signal }` as a third argument to
+   * cancel just that slice. Release cached data with `hdr.clearCache()`.
+   *
+   * @memberof BlueFileReader
+   * @param {File|Blob} theFile - the Bluefile
+   * @param {?function} onload - callback for eager reads; must be null or
+   *       undefined for lazy reads
+   * @param {object} [options]
+   * @param {boolean} [options.lazy=false] - read data on demand
+   * @param {AbortSignal} [options.signal] - cancels the open and all later slices
+   * @returns {void|Promise<BlueHeader>} a Promise when lazy
+   */
+  read(theFile, onload, options) {
+    return super.read(theFile, onload, options);
+  }
+
+  /**
+   * Read a Bluefile from a URL. With `{ lazy: true }`, reads only the header
+   * (and the extended header) with HTTP Range requests and returns a
+   * Promise; data is fetched on demand as with {@link BlueFileReader#read}.
+   * The server must answer Range requests with 206 and, cross-origin, expose
+   * Content-Range. Lazy reads use fetch, so they don't support file:// URLs.
+   *
+   * @memberof BlueFileReader
+   * @param {string} href - the URL for the Bluefile
+   * @param {?function} onload - callback for eager reads; must be null or
+   *       undefined for lazy reads
+   * @param {object} [options]
+   * @param {boolean} [options.lazy=false] - read data on demand
+   * @param {AbortSignal} [options.signal] - cancels the open and all later slices
+   * @returns {XMLHttpRequest|Promise<BlueHeader>} a Promise when lazy
+   */
+  read_http(href, onload, options) {
+    return super.read_http(href, onload, options);
+  }
+
+  /**
+   * @private
+   * @memberof BlueFileReader
+   */
+  _readLazy(source, onload, options, isHttp) {
+    return readLazyBlue(this, source, onload, options, isHttp);
   }
 }
 

@@ -136,8 +136,16 @@ class BaseFileReader {
    * @memberof BaseFileReader
    * @param {File} theFile - a File object for the Bluefile or Matfile
    * @param {onload} onload - callback when the file has been read
+   * @param {object} [options] - read options
+   * @param {boolean} [options.lazy=false] - BlueFileReader only: read just
+   *       the header and return a Promise; see {@link BlueFileReader#read}
+   * @returns {void|Promise<never>} a rejected Promise if lazy is requested
+   *       from a reader that doesn't support it
    */
-  read(theFile, onload) {
+  read(theFile, onload, options) {
+    if (options && options.lazy) {
+      return this._readLazy(theFile, onload, options, false);
+    }
     this._read(theFile, onload, false);
   }
 
@@ -149,9 +157,18 @@ class BaseFileReader {
    * @memberof BaseFileReader
    * @param {string} href - the URL for the Bluefile or Matfile
    * @param {onload} onload - callback when the header has been read
-   * @returns {XMLHttpRequest} the in-flight request
+   * @param {object} [options] - read options
+   * @param {boolean} [options.lazy=false] - BlueFileReader only: read just
+   *       the header with HTTP Range requests and return a Promise; see
+   *       {@link BlueFileReader#read_http}
+   * @returns {XMLHttpRequest|Promise<never>} the in-flight request, or a
+   *       rejected Promise if lazy is requested from a reader that doesn't
+   *       support it
    */
-  read_http(href, onload) {
+  read_http(href, onload, options) {
+    if (options && options.lazy) {
+      return this._readLazy(href, onload, options, true);
+    }
     const xhr = new XMLHttpRequest();
     xhr.open('GET', href, true);
     xhr.responseType = 'arraybuffer';
@@ -179,6 +196,19 @@ class BaseFileReader {
     };
     xhr.send();
     return xhr;
+  }
+
+  /**
+   * Internal method for lazy reads. Readers that support them override it.
+   *
+   * @private
+   * @memberof BaseFileReader
+   * @returns {Promise<never>}
+   */
+  _readLazy() {
+    return Promise.reject(
+      new Error('Lazy reads are only supported by BlueFileReader'),
+    );
   }
 }
 

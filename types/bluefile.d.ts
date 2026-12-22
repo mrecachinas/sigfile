@@ -1,5 +1,6 @@
 import BitArray from "./bitarray";
 import { BaseFileReader } from "./basefilereader";
+import { ChunkedDataView } from "./chunked-dataview";
 
 export interface BlueHeaderOptions {
   ext_header_type?: "dict" | "json" | "list";
@@ -93,6 +94,62 @@ export declare class BlueHeader {
   ): Record<string, unknown> | Array<{ tag: string; value: unknown }>;
 }
 
+export interface LazyReadOptions {
+  lazy: true;
+  /** Aborting rejects the open and any later getDataSlice() calls. */
+  signal?: AbortSignal;
+}
+
+export interface DataSliceOptions {
+  /** Aborting rejects this getDataSlice() call only. */
+  signal?: AbortSignal;
+}
+
+/** A BlueHeader from a lazy read: it has no dview; fetch data on demand. */
+export interface LazyBlueHeader extends BlueHeader {
+  dview?: undefined;
+  /** @internal */
+  _chunkedView: ChunkedDataView;
+  /**
+   * Fetch elements [elementStart, elementEnd), clamped to size. An element
+   * is bpe bytes: one atom for type 1000, one frame for type 2000. Resolves
+   * to all scalars of those elements in host byte order; packed-bit (P)
+   * formats resolve to a BitArray.
+   */
+  getDataSlice(
+    elementStart: number,
+    elementEnd: number,
+    options?: DataSliceOptions,
+  ): Promise<TypedArray | BitArray>;
+  /** Discard cached data. */
+  clearCache(): void;
+}
+
 export declare class BlueFileReader extends BaseFileReader<BlueHeader> {
   constructor(options?: BlueHeaderOptions);
+
+  read(
+    theFile: File | Blob,
+    onload: (hdr: BlueHeader | null, err?: unknown) => void,
+  ): void;
+  /** Read only the header now and data on demand. */
+  read(
+    theFile: File | Blob,
+    onload: null | undefined,
+    options: LazyReadOptions,
+  ): Promise<LazyBlueHeader>;
+
+  read_http(
+    href: string,
+    onload: (hdr: BlueHeader | null, err?: unknown) => void,
+  ): XMLHttpRequest;
+  /**
+   * Read only the header now and data on demand with HTTP Range requests.
+   * The server must answer with 206 and, cross-origin, expose Content-Range.
+   */
+  read_http(
+    href: string,
+    onload: null | undefined,
+    options: LazyReadOptions,
+  ): Promise<LazyBlueHeader>;
 }

@@ -78,6 +78,41 @@ above.
 
 Once a read starts, `onload` is called exactly once.
 
+### Lazy loading (Bluefiles)
+
+For large Bluefiles, `BlueFileReader` can read just the header and fetch data
+on demand. Pass `null` for the callback and `{ lazy: true }`; the read returns
+a Promise:
+
+```javascript
+const reader = new bluefile.BlueFileReader();
+const controller = new AbortController();
+const header = await reader.read_http(url, null, {
+  lazy: true,
+  signal: controller.signal, // optional; cancels the open and every slice
+});
+// Elements [100, 200): atoms for type 1000, frames of `subsize` atoms for
+// type 2000. Resolves to a typed array in host byte order, or a BitArray
+// for packed-bit (P) formats.
+const samples = await header.getDataSlice(100, 200);
+header.clearCache();
+```
+
+To cancel one slice, such as when the user scrolls past it, pass it its own
+signal: `header.getDataSlice(200, 300, { signal })`.
+
+`read(file, null, { lazy: true })` does the same for a local `File` or `Blob`.
+The header has no `dview`. The extended header is read separately, wherever it
+is in the file. Up to 16 chunks of 64 KiB stay cached; a slice larger than
+that 1 MiB is fetched in one request and isn't cached. Types other than 1000
+and 2000 open, but `getDataSlice` rejects because their element size is unknown.
+
+`read_http` lazy reads use `fetch` with HTTP Range requests: the server must
+answer them with `206 Partial Content` and, cross-origin, expose
+`Content-Range`. If the file's size or (where exposed) `ETag` changes between
+requests, the read rejects. They don't support `file://` URLs. `MatFileReader`
+doesn't support lazy reads and rejects them.
+
 ## Supported formats
 
 **Bluefiles** (type 1000 and 2000): headers and data in either byte order
